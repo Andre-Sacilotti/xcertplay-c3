@@ -243,12 +243,7 @@ class IphoneUsbHost(
                 ?: throw IphoneUsbException.Protocol(
                     "Re-enumerated iPhone exposes no USBMUX CarPlay configuration",
                 )
-            if (!connection.setConfiguration(configuration)) {
-                Log.w(
-                    IphoneCarPlayConfiguration.TAG,
-                    "setConfiguration ${configuration.id} reported failure; claiming anyway",
-                )
-            }
+            selectConfiguration(connection, device, configuration)
             val usbMux = IphoneCarPlayConfiguration.usbMuxInterface(configuration)
                 ?: throw IphoneUsbException.Protocol("CarPlay configuration exposes no USBMUX interface")
             val endpoints = IphoneCarPlayConfiguration.usbMuxEndpoints(usbMux)
@@ -269,6 +264,41 @@ class IphoneUsbHost(
             throw error
         }
     }
+
+    /** Switches the re-enumerated iPhone to [configuration] (CarPlay); see [UsbConfigurationSwitch]. */
+    private fun selectConfiguration(
+        connection: UsbDeviceConnection,
+        device: UsbDevice,
+        configuration: UsbConfiguration,
+    ) {
+        val result = UsbConfigurationSwitch.select(
+            connection,
+            device,
+            configuration,
+            CONFIGURATION_ATTEMPTS,
+            CONFIGURATION_RETRY_DELAY_MILLIS,
+        )
+        lastConfigurationReport = result.report
+        Log.i(IphoneCarPlayConfiguration.TAG, result.report)
+        val active = result.active
+        if (active != null && active != configuration.id) {
+            throw IphoneUsbException.DeviceUnavailable(
+                "iPhone stayed in USB configuration $active instead of CarPlay configuration " +
+                    "${configuration.id} (${result.report})",
+            )
+        }
+        if (!result.selected) {
+            Log.w(
+                IphoneCarPlayConfiguration.TAG,
+                "setConfiguration ${configuration.id} reported failure; claiming anyway",
+            )
+        }
+    }
+
+    /** How the last CarPlay configuration switch went, with the sysfs view, for the session log. */
+    @Volatile
+    var lastConfigurationReport: String? = null
+        private set
 
     private fun requireConfiguredDevice(device: UsbDevice) {
         if (!matcher.matches(device.vendorId, device.productId)) {
@@ -314,6 +344,8 @@ class IphoneUsbHost(
         private const val CARPLAY_CONFIGURATION_INDEX = 0x0004
         private const val VENDOR_RESPONSE_LENGTH = 1
         private const val CONTROL_TRANSFER_TIMEOUT_MILLIS = 1_000
+        private const val CONFIGURATION_ATTEMPTS = 3
+        private const val CONFIGURATION_RETRY_DELAY_MILLIS = 250L
     }
 
 }
@@ -323,7 +355,8 @@ class IphoneUsbHost(
  *
  * All operations must run off the Android main thread. The session does not parse iAP2 frames.
  */
-class Iap2UsbSession internal constructor(
+/** Public so device tests can drive it against an emulated USB device. */
+class Iap2UsbSession(
     private val connection: UsbDeviceConnection,
     private val outEndpoint: UsbEndpoint,
     private val inEndpoint: UsbEndpoint,
@@ -339,11 +372,18 @@ class Iap2UsbSession internal constructor(
         checkOpen()
         require(timeoutMillis > 0) { "timeoutMillis must be positive" }
         if (data.isEmpty()) return@synchronized
-        val transferred = connection.bulkTransfer(outEndpoint, data, data.size, timeoutMillis)
-        if (transferred != data.size) {
-            throw IphoneUsbException.DeviceUnavailable(
-                "USBMUX write transferred $transferred of ${data.size} bytes",
-            )
+        // Before Android 9 every bulk transfer is cut to 16 KiB, so larger frames go out in pieces.
+        // The piece size is a multiple of every USB packet size: the phone sees the same packets.
+        var offset = 0
+        while (offset < data.size) {
+            val length = minOf(MAX_TRANSFER_BYTES, data.size - offset)
+            val transferred = connection.bulkTransfer(outEndpoint, data, offset, length, timeoutMillis)
+            if (transferred != length) {
+                throw IphoneUsbException.DeviceUnavailable(
+                    "USBMUX write transferred ${offset + transferred.coerceAtLeast(0)} of ${data.size} bytes",
+                )
+            }
+            offset += length
         }
     }
 
@@ -362,7 +402,7 @@ class Iap2UsbSession internal constructor(
                 checkOpenLocked()
                 pendingRead = request
             }
-            val buffer = ByteBuffer.allocateDirect(USBMUX_READ_CHUNK_BYTES)
+            val buffer = ByteBuffer.allocateDirect(minOf(USBMUX_READ_CHUNK_BYTES, MAX_TRANSFER_BYTES))
             if (!request.queue(buffer)) {
                 throw IphoneUsbException.DeviceUnavailable("Android could not queue USBMUX read request")
             }
@@ -439,6 +479,13 @@ class Iap2UsbSession internal constructor(
     private companion object {
         const val USBMUX_READ_CHUNK_BYTES = 65_536
         const val CANCEL_DRAIN_TIMEOUT_MILLIS = 1_000L
+
+        /**
+         * Largest single USB transfer. Android 8.1 rejects UsbRequest buffers above 16 KiB and
+         * truncates bulkTransfer to 16 KiB; Android 9 lifted both limits. USBMUX reads are a byte
+         * stream reassembled by frame length, so smaller reads are safe.
+         */
+        val MAX_TRANSFER_BYTES = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) 16_384 else Int.MAX_VALUE
     }
 }
 

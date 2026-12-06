@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.shilapi.xcertplay"
-        minSdk = 28
+        minSdk = 27
         targetSdk = 37
         versionCode = 1402
         versionName = "1.4.2"

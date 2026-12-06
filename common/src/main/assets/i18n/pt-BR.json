@@ -60,6 +60,9 @@
   "settings.discard": "Descartar alterações e fechar",
   "settings.save": "Salvar e reconectar",
   "settings.exit": "Sair do app",
+  "settings.export_log": "Exportar log",
+  "settings.export_log.done": "Log salvo",
+  "settings.export_log.failed": "Não foi possível salvar o log: {error}",
 
   "settings.category.connection": "Conexão",
   "settings.category.connection.summary": "Alvo MFi, CarPlay sem fio, hotspot",

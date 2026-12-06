@@ -60,6 +60,7 @@ import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import com.shilapi.xcertplay.transport.Iap2LocationProvider
 import com.shilapi.xcertplay.transport.Iap2UsbMuxHost
 import com.shilapi.xcertplay.transport.Iap2UsbSession
+import com.shilapi.xcertplay.transport.UsbSysfs
 import com.shilapi.xcertplay.transport.Iap2WiredCarPlayEndpoint
 import com.shilapi.xcertplay.transport.Iap2WiredControlClient
 import com.shilapi.xcertplay.transport.Iap2WiredControlTerminal
@@ -1405,6 +1406,7 @@ class CarPlayController(
         iphoneHost.openIap2UsbSessionAsync(device, executor) { result ->
             when (result) {
                 is IphoneUsbHost.Iap2SessionResult.Connected -> {
+                    iphoneHost.lastConfigurationReport?.let { debugLog("wired usb $it") }
                     try {
                         val ncm = openNcm(device)
                         runStack(result.session, ncm)
@@ -1433,7 +1435,16 @@ class CarPlayController(
         )
         val connection = usbManager.openDevice(device)
             ?: throw IphoneUsbException.DeviceUnavailable("Could not open the iPhone NCM connection")
-        return NcmUsbBridge.open(connection, function)
+        return try {
+            NcmUsbBridge.open(connection, function)
+        } catch (error: IphoneUsbException.DeviceUnavailable) {
+            // Android reports only false here; sysfs shows the active configuration and who holds
+            // each interface (a kernel driver, usbfs for another process, or nothing).
+            throw IphoneUsbException.DeviceUnavailable(
+                "${error.message} [${UsbSysfs.describe(device)}]",
+                error,
+            )
+        }
     }
 
     private fun runStack(usbSession: Iap2UsbSession, ncm: NcmUsbBridge) {

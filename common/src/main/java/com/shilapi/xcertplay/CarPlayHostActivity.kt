@@ -16,6 +16,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.SurfaceTexture
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -354,6 +356,11 @@ class CarPlayHostActivity : ComponentActivity() {
                 mfiError = null
             }
         }
+    private val logExporter =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            externalActivityInProgress = false
+            if (uri != null) exportLogTo(uri)
+        }
 
     // Settings and UI state is snapshot state, so the Compose UI follows every change.
     private var mainWebDisplay by mutableStateOf(CarPlayWebDisplayConfig())
@@ -417,6 +424,25 @@ class CarPlayHostActivity : ComponentActivity() {
     private var viewAreas: CarPlayViewAreas? = null
     private var displayScaleTenths by mutableIntStateOf(CarPlayDisplayScale.DEFAULT_TENTHS)
     private var hevcEnabled by mutableStateOf(true)
+
+    /** HEVC decoders on this unit (name, software?); weak head units may decode H.264 only. */
+    private val hevcDecoders: List<Pair<String, Boolean>> by lazy {
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { info ->
+                    !info.isEncoder &&
+                        info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) }
+                }
+                .map { info ->
+                    val name = info.name
+                    name to (name.startsWith("OMX.google.") || name.startsWith("c2.android."))
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Offer HEVC only with a hardware decoder (or any decoder when software HEVC is chosen). */
+    private fun hevcDecoderAvailable(): Boolean =
+        hevcDecoders.any { (_, software) -> hevcSoftwareDecoderEnabled || !software }
     private var hevcSoftwareDecoderEnabled by mutableStateOf(false)
     private var advancedAudioChannelMappingSupported = false
     private var advancedAudioChannelMapping by mutableStateOf(false)
@@ -659,6 +685,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashRecorder.install(this)
         super.onCreate(savedInstanceState)
         IconVectors.preload(applicationContext.resources, HOME_SCREEN_ICONS)
         initializeSessionLog()
@@ -694,7 +721,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
         appendLog(
             "Host started; MFI target=${mfiTargetLabel(mfiTarget)}; " +
-                "transport=${if (wirelessEnabled) "wireless" else "wired"}",
+                "transport=${if (wirelessEnabled) "wireless" else "wired"}; " +
+                "android=${Build.VERSION.RELEASE}/sdk${Build.VERSION.SDK_INT}; " +
+                "hevc decoders=${hevcDecoders.joinToString { (name, sw) -> if (sw) "$name(sw)" else name }.ifEmpty { "none" }}",
         )
         val reusedBackgroundSession = adoptBackgroundSession()
         microphoneAvailable =
@@ -1202,8 +1231,11 @@ class CarPlayHostActivity : ComponentActivity() {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
         }
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        // Display cutouts exist from Android 9 (API 28); Android 8.1 head units have no such field.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
     }
 
@@ -1403,8 +1435,14 @@ class CarPlayHostActivity : ComponentActivity() {
         val info = packageManager.getPermissionInfo("android.car.permission.CAR_SPEED", 0)
         val isCar = packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) ||
             runCatching { Class.forName("android.car.Car") }.isSuccess
-        isCar && (info.protection) ==
-            android.content.pm.PermissionInfo.PROTECTION_DANGEROUS
+        // PermissionInfo.getProtection() exists from Android 9 (API 28).
+        val protection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.protection
+        } else {
+            @Suppress("DEPRECATION")
+            info.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE
+        }
+        isCar && protection == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS
     }.getOrDefault(false)
 
     private fun requestVehicleSpeedPermission() {
@@ -1760,7 +1798,7 @@ class CarPlayHostActivity : ComponentActivity() {
             main = display,
             cluster = cluster,
             rightHandDrive = rightHandDrive,
-            hevc = hevcEnabled,
+            hevc = hevcEnabled && hevcDecoderAvailable(),
             microphone = microphoneAvailable,
             // 用进程级缓存而不是设置页状态：是否按实测收窄，不能取决于这次有没有点进音频质量页。
             // 本进程还没探测过时为 null，保持协议默认声明。
@@ -2527,7 +2565,11 @@ class CarPlayHostActivity : ComponentActivity() {
         appendLog(
             "$prefix; starting a fresh handshake at " +
                 "${CarPlayDisplayScale.label(displayScaleTenths)} with " +
-                (if (hevcEnabled) "HEVC (H.265)" else "H.264") +
+                (when {
+                    !hevcEnabled -> "H.264"
+                    hevcDecoderAvailable() -> "HEVC (H.265)"
+                    else -> "H.264 (no ${if (hevcSoftwareDecoderEnabled) "" else "hardware "}HEVC decoder on this unit)"
+                }) +
                 ", MFI ${mfiTargetLabel(mfiTarget)}" +
                 ", Wi-Fi session ${hotspotModeLabel(wirelessHotspotMode)}",
         )
@@ -2941,6 +2983,65 @@ class CarPlayHostActivity : ComponentActivity() {
         )
     }
 
+    /** Copies the session log files to [uri] (for example a file on a USB stick), so no PC is needed. */
+    private fun exportLogTo(uri: Uri) {
+        val logDirectory = File(getExternalFilesDir(null) ?: filesDir, "logs")
+        Thread({
+            val error = try {
+                val files = logDirectory.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
+                val output = contentResolver.openOutputStream(uri) ?: error("cannot open the destination")
+                output.use { stream ->
+                    stream.write(
+                        ("xcertplay log export ${Build.MANUFACTURER} ${Build.MODEL} " +
+                            "sdk=${Build.VERSION.SDK_INT} files=${files.size}\n").toByteArray(),
+                    )
+                    for (file in files) {
+                        stream.write("\n===== ${file.name} (${file.length()} bytes)\n".toByteArray())
+                        file.inputStream().use { it.copyTo(stream) }
+                    }
+                    // Android lets an app read its own log lines; the USB and NCM details are there.
+                    stream.write("\n===== logcat (this app)\n".toByteArray())
+                    try {
+                        val logcat = ProcessBuilder("logcat", "-d", "-v", "threadtime", "--pid=${Process.myPid()}")
+                            .redirectErrorStream(true)
+                            .start()
+                        logcat.inputStream.use { it.copyTo(stream) }
+                        logcat.waitFor()
+                    } catch (exception: Exception) {
+                        stream.write("logcat unavailable: ${exception.message}\n".toByteArray())
+                    }
+                }
+                null
+            } catch (exception: Exception) {
+                Log.e(TAG, "log export failed", exception)
+                exception.message ?: exception.javaClass.simpleName
+            }
+            runOnUiThread {
+                val message = if (error == null) {
+                    tr("settings.export_log.done")
+                } else {
+                    tr("settings.export_log.failed", "error" to error)
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }, "xcertplay-log-export").start()
+    }
+
+    private fun launchLogExport() {
+        externalActivityInProgress = true
+        try {
+            logExporter.launch("xcertplay-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.txt")
+        } catch (exception: Exception) {
+            externalActivityInProgress = false
+            Log.e(TAG, "log export picker unavailable", exception)
+            Toast.makeText(
+                this,
+                tr("settings.export_log.failed", "error" to (exception.message ?: exception.javaClass.simpleName)),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     private fun refreshLogView(nowMillis: Long) {
         if (!debugLogsEnabled || menuOpen) return
         val cutoff = nowMillis - LOG_RETENTION_MILLIS
@@ -3164,12 +3265,21 @@ class CarPlayHostActivity : ComponentActivity() {
                 Text(tr("settings.exit"), style = MaterialTheme.typography.labelLarge)
             }
         }
+        val exportLog: @Composable (Modifier) -> Unit = { modifier ->
+            TextButton(
+                onClick = { launchLogExport() },
+                modifier = modifier.heightIn(min = 48.dp),
+            ) {
+                Text(tr("settings.export_log"), style = MaterialTheme.typography.labelLarge)
+            }
+        }
         if (stacked) {
             Column(
                 Modifier.fillMaxWidth().padding(Space.s4),
                 verticalArrangement = Arrangement.spacedBy(Space.s2),
             ) {
                 save(Modifier.fillMaxWidth())
+                exportLog(Modifier.fillMaxWidth())
                 exit(Modifier.fillMaxWidth())
             }
         } else {
@@ -3180,6 +3290,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(Space.s3),
                 ) {
                     exit(Modifier)
+                    exportLog(Modifier)
                     Spacer(Modifier.weight(1f))
                     save(Modifier)
                 }

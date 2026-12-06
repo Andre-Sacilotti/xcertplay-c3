@@ -13,16 +13,39 @@ import java.util.concurrent.TimeUnit
 
 /** Runs without additional test dependencies: connectedDebugAndroidTest on an Android device. */
 class CarPlayMediaServiceLifecycleTest : Instrumentation() {
+    private val EBADF = 9
+    private var total = 0
+
+    private var arguments: Bundle? = null
+
     override fun onCreate(arguments: Bundle?) {
+        this.arguments = arguments
         super.onCreate(arguments)
         start()
     }
 
     override fun onStart() {
         try {
-            runTest("backgroundReconnectKeepsOwnerBinding", 1, ::backgroundReconnectKeepsOwnerBinding)
-            runTest("realServiceCanBindAndRelease", 2, ::realServiceCanBindAndRelease)
-            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "OK (2 lifecycle tests)\n") })
+            val usb = EmulatedUsbDeviceTests(targetContext)
+            val tests = buildList<Pair<String, () -> Unit>> {
+                add("backgroundReconnectKeepsOwnerBinding" to ::backgroundReconnectKeepsOwnerBinding)
+                add("realServiceCanBindAndRelease" to ::realServiceCanBindAndRelease)
+                add("usbKernelDriverNativeLinks" to ::usbKernelDriverNativeLinks)
+                add("usbSysfsDescribesWithoutThrowing" to ::usbSysfsDescribesWithoutThrowing)
+                if (usb.device != null) {
+                    add("androidApiCannotLeaveKernelBoundConfiguration" to usb::androidApiCannotLeaveKernelBoundConfiguration)
+                    add("switchDetachesKernelDriversAndClaimsNewInterfaces" to usb::switchDetachesKernelDriversAndClaimsNewInterfaces)
+                    add("switchToActiveConfigurationSucceeds" to usb::switchToActiveConfigurationSucceeds)
+                    usb.expectNetwork = arguments?.getString("usbNetwork") == "true"
+                    add("usbmuxSessionReadsAndWritesOnThisAndroid" to usb::usbmuxSessionReadsAndWritesOnThisAndroid)
+                }
+            }
+            total = tests.size
+            tests.forEachIndexed { index, (name, body) -> runTest(name, index + 1, body) }
+            val skipped = if (usb.device == null) "; emulated USB device tests skipped (no QEMU usb-net)" else ""
+            finish(Activity.RESULT_OK, Bundle().apply {
+                putString("stream", "OK (${tests.size} tests$skipped)\n${usb.describe()}\nusbmux: ${usb.lastRoundTrip}\n")
+            })
         } catch (error: Throwable) {
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("stream", "FAIL: ${error.stackTraceToString()}\n")
@@ -35,7 +58,7 @@ class CarPlayMediaServiceLifecycleTest : Instrumentation() {
             putString("id", "InstrumentationTestRunner")
             putString("class", this@CarPlayMediaServiceLifecycleTest.javaClass.name)
             putString("test", name)
-            putInt("numtests", 2)
+            putInt("numtests", total)
             putInt("current", index)
         }
         sendStatus(1, status)
@@ -47,6 +70,26 @@ class CarPlayMediaServiceLifecycleTest : Instrumentation() {
             sendStatus(-2, status)
             throw error
         }
+    }
+
+    /**
+     * The USB configuration switch depends on two JNI symbols in libxcertplay_i2c; a missing or
+     * misnamed symbol would only surface as an UnsatisfiedLinkError with an iPhone attached. An
+     * invalid descriptor runs both ioctls without a device and must report -EBADF.
+     */
+    private fun usbKernelDriverNativeLinks() {
+        check(com.shilapi.xcertplay.transport.UsbKernelDriver.isAvailable) { "libxcertplay_i2c did not load" }
+        val detach = com.shilapi.xcertplay.transport.UsbKernelDriver.detach(-1, 0)
+        check(detach == -EBADF) { "detach(-1) returned $detach, expected ${-EBADF}" }
+        val select = com.shilapi.xcertplay.transport.UsbKernelDriver.setConfiguration(-1, 6)
+        check(select == -EBADF) { "setConfiguration(-1) returned $select, expected ${-EBADF}" }
+    }
+
+    /** sysfs parsing must degrade to text, never throw, for absent or odd device paths. */
+    private fun usbSysfsDescribesWithoutThrowing() {
+        val sysfs = com.shilapi.xcertplay.transport.UsbSysfs
+        check(sysfs.directory("/dev/bus/usb/250/250") == null) { "an absent device must not resolve" }
+        check(sysfs.directory("garbage") == null) { "a malformed path must not resolve" }
     }
 
     private fun backgroundReconnectKeepsOwnerBinding() {

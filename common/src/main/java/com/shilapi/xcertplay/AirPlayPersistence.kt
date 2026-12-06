@@ -84,7 +84,7 @@ object AirPlayPersistence {
     const val DEFAULT_MANUFACTURER = "xcertplay"
     const val DEFAULT_MODEL = "xcertplay"
     const val DEFAULT_OEM_LABEL = ""
-    const val DEFAULT_MFI_I2C_PATH = "/dev/i2c-1"
+    const val DEFAULT_MFI_I2C_PATH = "/dev/i2c-3"
 
     fun loadWebDisplay(context: Context, type: Int): CarPlayWebDisplayConfig {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -232,7 +232,7 @@ object AirPlayPersistence {
 
     fun loadWirelessEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_WIRELESS_ENABLED, true)
+            .getBoolean(KEY_WIRELESS_ENABLED, false)
 
     fun saveWirelessEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -253,7 +253,7 @@ object AirPlayPersistence {
     fun loadMfiTarget(context: Context): MfiTarget {
         val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_MFI_TARGET, null)
-        return MfiTarget.entries.firstOrNull { it.name == stored } ?: MfiTarget.USB_CH341
+        return MfiTarget.entries.firstOrNull { it.name == stored } ?: MfiTarget.I2C
     }
 
     fun saveMfiTarget(context: Context, target: MfiTarget) {
