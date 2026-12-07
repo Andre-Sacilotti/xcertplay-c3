@@ -9,9 +9,14 @@ import kotlinx.coroutines.withContext
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -147,6 +152,10 @@ import com.shilapi.xcertplay.ui.components.StatusPill
 import com.shilapi.xcertplay.ui.components.SwitchRow
 import com.shilapi.xcertplay.ui.components.TrailingValue
 import com.shilapi.xcertplay.ui.components.tabular
+import com.shilapi.xcertplay.ui.home.AmbientHomeScreen
+import com.shilapi.xcertplay.ui.home.AmbientHomeState
+import com.shilapi.xcertplay.ui.home.AmbientStage
+import com.shilapi.xcertplay.ui.home.AmbientStageState
 import com.shilapi.xcertplay.ui.home.HOME_SCREEN_ICONS
 import com.shilapi.xcertplay.ui.home.HomeScreen
 import com.shilapi.xcertplay.ui.home.StreamingLogOverlay
@@ -298,6 +307,7 @@ class CarPlayHostActivity : ComponentActivity() {
             locationPermissionAvailable = hasFineLocationPermission()
             if (locationPermissionAvailable) {
                 appendLog("Location permission granted")
+                startGnssDiagnostics()
             } else if (locationReportingEnabled) {
                 locationReportingEnabled = false
                 if (!menuOpen) {
@@ -591,6 +601,16 @@ class CarPlayHostActivity : ComponentActivity() {
     private var reconnectAttempts = 0
     /** Automatic retries ran out; the home screen offers a manual reconnect instead. */
     private var reconnectExhausted by mutableStateOf(false)
+    /** SystemClock.elapsedRealtime() of the scheduled automatic retry, for the home countdown. */
+    private var reconnectAtElapsedMillis by mutableStateOf<Long?>(null)
+    /** An Apple USB device is attached: the ambient home shows progress instead of "plug in". */
+    private var iphoneAttached by mutableStateOf(false)
+    /** "Detalhes" swaps the ambient home for the technical handshake screen until Back. */
+    private var technicalHomeVisible by mutableStateOf(false)
+    /** Debuggable builds only: a forced ambient state for screenshots (EXTRA_AMBIENT_PREVIEW). */
+    private var ambientPreview by mutableStateOf<AmbientHomeState?>(null)
+    private var iphoneUsbWatch: BroadcastReceiver? = null
+    private var gnssDiagnostics: GnssDiagnostics? = null
     private var screenLogs by mutableStateOf<List<ScreenLogLine>>(emptyList())
     private val sessionLog get() = CarPlayBackgroundSession.log
     private var gestureSequenceActive = false
@@ -699,11 +719,15 @@ class CarPlayHostActivity : ComponentActivity() {
         locationPermissionAvailable = hasFineLocationPermission()
         setContentView(buildContentView())
         applyFullscreenMode()
+        watchIphoneUsb()
+        applyAmbientPreview(intent)
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (menuOpen) {
+                    if (!menuOpen && technicalHomeVisible) {
+                        technicalHomeVisible = false
+                    } else if (menuOpen) {
                         when {
                             safeAreaEditorActive -> closeSafeAreaEditor()
                             audioQualityOpen -> audioQualityOpen = false
@@ -889,6 +913,115 @@ class CarPlayHostActivity : ComponentActivity() {
         wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
         maybeStartCarPlay()
         applyFullscreenMode()
+        startGnssDiagnostics()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyAmbientPreview(intent)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val device = intent.usbDeviceExtra()
+            if (device?.vendorId == APPLE_USB_VENDOR_ID) onIphoneAttached()
+        }
+    }
+
+    /**
+     * Tracks whether an iPhone is plugged in, and restarts a connection whose automatic retries
+     * had run out as soon as an iPhone is attached again (replug, or the car waking up). The
+     * controller's own attach handling covers attaches during a running handshake.
+     */
+    private fun watchIphoneUsb() {
+        val usbManager = getSystemService(UsbManager::class.java) ?: return
+        iphoneAttached = usbManager.deviceList.values.any { it.vendorId == APPLE_USB_VENDOR_ID }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.usbDeviceExtra()?.vendorId != APPLE_USB_VENDOR_ID) return
+                when (intent.action) {
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> onIphoneAttached()
+                    // The CarPlay switch re-enumerates the iPhone (detach, then attach about a
+                    // second later): only a lasting detach means it was unplugged.
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> mainHandler.postDelayed({
+                        iphoneAttached = usbManager.deviceList.values.any { it.vendorId == APPLE_USB_VENDOR_ID }
+                    }, IPHONE_DETACH_DEBOUNCE_MILLIS)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+        iphoneUsbWatch = receiver
+    }
+
+    /**
+     * `adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_preview <state>`
+     * with waiting, connecting, failed, paused, connected or off. Ignored unless the app is
+     * debuggable; it only changes what the home screen draws.
+     */
+    private fun applyAmbientPreview(intent: Intent?) {
+        val value = intent?.getStringExtra(EXTRA_AMBIENT_PREVIEW) ?: return
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        fun stages(current: Int, failed: Boolean = false) = AMBIENT_STAGE_GROUPS.mapIndexed { index, (key, _) ->
+            AmbientStage(
+                tr(key),
+                when {
+                    index < current -> AmbientStageState.DONE
+                    index == current -> if (failed) AmbientStageState.FAILED else AmbientStageState.ACTIVE
+                    else -> AmbientStageState.PENDING
+                },
+            )
+        }
+        ambientPreview = when (value) {
+            "waiting" -> AmbientHomeState.Waiting
+            "connecting" -> AmbientHomeState.Connecting(stages(3))
+            "failed" -> AmbientHomeState.Failed(stages(3, failed = true), SystemClock.elapsedRealtime() + 8_000, paused = false)
+            "paused" -> AmbientHomeState.Failed(stages(3, failed = true), null, paused = true)
+            "connected" -> AmbientHomeState.Connected
+            else -> null
+        }
+        technicalHomeVisible = false
+    }
+
+    private fun onIphoneAttached() {
+        iphoneAttached = true
+        if (reconnectExhausted) {
+            appendLog("iPhone attached; reconnecting after automatic retries had stopped")
+            reconnectManually()
+        }
+    }
+
+    private fun Intent.usbDeviceExtra(): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+
+    /**
+     * Logs how the head unit's GPS performs (see [GnssDiagnostics]). Asks for location once; a
+     * refusal only disables the self-test.
+     */
+    private fun startGnssDiagnostics() {
+        if (gnssDiagnostics != null || menuOpen) return
+        if (!hasFineLocationPermission()) {
+            // Android drops a permission request made while another dialog is open; wait for the
+            // startup prompts (microphone, VPN, wireless) to finish. onResume runs again after each.
+            val promptOpen = !microphonePermissionResolved || awaitingVpnConsent ||
+                awaitingWirelessPermissions || awaitingLocationPermission
+            if (!promptOpen && !AirPlayPersistence.loadGpsTestPermissionAsked(this)) {
+                AirPlayPersistence.saveGpsTestPermissionAsked(this)
+                requestLocationPermission()
+            }
+            return
+        }
+        gnssDiagnostics = GnssDiagnostics(this) { appendLog(it) }.also { it.start() }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -927,6 +1060,10 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopVehicleDiagnostics()
+        gnssDiagnostics?.stop()
+        gnssDiagnostics = null
+        iphoneUsbWatch?.let { runCatching { unregisterReceiver(it) } }
+        iphoneUsbWatch = null
         CarPlayBackgroundSession.audioFocus(this).release(this)
         stopMicrophoneGainTest()
         mainHandler.removeCallbacks(applyDisplaySize)
@@ -2401,10 +2538,12 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         reconnectAttempts++
         appendLog("$reason; retrying in ${delayMillis}ms")
+        reconnectAtElapsedMillis = SystemClock.elapsedRealtime() + delayMillis
         mainHandler.postDelayed(
             {
                 if (generation != restartGeneration) return@postDelayed
                 reconnectScheduled = false
+                reconnectAtElapsedMillis = null
                 if (
                     shuttingDown.get() ||
                     menuOpen ||
@@ -2419,6 +2558,19 @@ class CarPlayHostActivity : ComponentActivity() {
         )
     }
 
+    /** "Tentar agora": skips a pending automatic retry's wait, or reopens an exhausted budget. */
+    private fun reconnectNow() {
+        if (reconnectExhausted) {
+            reconnectManually()
+            return
+        }
+        if (!reconnectScheduled) return
+        reconnectScheduled = false
+        reconnectAtElapsedMillis = null
+        // restartCarPlay advances restartGeneration, so the pending delayed retry becomes a no-op.
+        restartCarPlay("Manual reconnect")
+    }
+
     /** The home screen's retry button: reconnects now, and that try opens a fresh retry budget. */
     private fun reconnectManually() {
         if (!reconnectExhausted || shuttingDown.get() || menuOpen || handshakeResetInProgress) return
@@ -2431,6 +2583,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun restartCarPlay(reason: String) {
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
         val size = activeDisplaySize ?: return
+        reconnectAtElapsedMillis = null
         appendLog(reason)
         activeScreenStreamTypes.clear()
         setConnectionStage(reason)
@@ -3120,10 +3273,22 @@ class CarPlayHostActivity : ComponentActivity() {
             }
         }
         val homeVisible = !mainStreamActive || homeAlpha.targetValue != 0f || homeAlpha.isRunning
+        LaunchedEffect(mainStreamActive) {
+            if (mainStreamActive) technicalHomeVisible = false
+        }
+        val wireless = handshakeTimeline?.wireless ?: wirelessEnabled
         Box(Modifier.fillMaxSize()) {
             when {
                 safeAreaEditorActive -> SafeAreaEditorChrome()
                 menuOpen -> SettingsScreen()
+                homeVisible && !wireless && !technicalHomeVisible -> AmbientHomeScreen(
+                    state = ambientHomeState(),
+                    onOpenSettings = { openSettingsMenu() },
+                    onRetryNow = ::reconnectNow,
+                    onShowDetails = { technicalHomeVisible = true },
+                    onExportLog = ::launchLogExport,
+                    modifier = Modifier.graphicsLayer { alpha = homeAlpha.value },
+                )
                 homeVisible -> HomeScreen(
                     timeline = handshakeTimeline,
                     revision = timelineRevision,
@@ -3138,7 +3303,51 @@ class CarPlayHostActivity : ComponentActivity() {
                 )
                 debugLogsEnabled -> StreamingLogOverlay(screenLogs, Modifier.align(Alignment.BottomStart))
             }
+            if (technicalHomeVisible && homeVisible && !menuOpen && !safeAreaEditorActive) {
+                FilledTonalButton(
+                    onClick = { technicalHomeVisible = false },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).heightIn(min = 64.dp),
+                ) {
+                    Text(tr("ambient.action.back"))
+                }
+            }
         }
+    }
+
+    /**
+     * The ambient home's state. Its five stages group the wired handshake phases; failures come
+     * from the retry scheduler (a countdown or an exhausted budget), not the timeline alone.
+     */
+    private fun ambientHomeState(): AmbientHomeState {
+        ambientPreview?.let { return it }
+        val timeline = handshakeTimeline
+        // The timeline mutates in place; reading the revision recomposes on each change.
+        @Suppress("UNUSED_VARIABLE")
+        val revision = timelineRevision
+        val stages = ambientStages(timeline)
+        val retrying = reconnectExhausted || reconnectAtElapsedMillis != null
+        val mfiFailed = stages.first().state == AmbientStageState.FAILED
+        return when {
+            retrying && (iphoneAttached || mfiFailed) ->
+                AmbientHomeState.Failed(stages, reconnectAtElapsedMillis, paused = reconnectExhausted)
+            !iphoneAttached -> AmbientHomeState.Waiting
+            stages.all { it.state == AmbientStageState.DONE } || mainStreamActive -> AmbientHomeState.Connected
+            else -> AmbientHomeState.Connecting(stages)
+        }
+    }
+
+    private fun ambientStages(timeline: HandshakeTimeline?): List<AmbientStage> = AMBIENT_STAGE_GROUPS.map { (key, kinds) ->
+        val states = timeline?.phases.orEmpty().filter { it.kind in kinds }.map { it.state }
+        val state = when {
+            states.any { it == HandshakeTimeline.State.FAILED } -> AmbientStageState.FAILED
+            states.isNotEmpty() && states.all {
+                it == HandshakeTimeline.State.DONE || it == HandshakeTimeline.State.SKIPPED
+            } -> AmbientStageState.DONE
+            states.any { it == HandshakeTimeline.State.ACTIVE || it == HandshakeTimeline.State.DONE } ->
+                AmbientStageState.ACTIVE
+            else -> AmbientStageState.PENDING
+        }
+        AmbientStage(tr(key), state)
     }
 
     @Composable
@@ -4594,6 +4803,22 @@ class CarPlayHostActivity : ComponentActivity() {
         const val RECONNECT_MAX_DELAY_MILLIS = 30_000L
         const val RECONNECT_MAX_SHIFT = 4
         const val MAX_RECONNECT_ATTEMPTS = 3
+        const val APPLE_USB_VENDOR_ID = 0x05ac
+        const val EXTRA_AMBIENT_PREVIEW = "ambient_preview"
+        const val IPHONE_DETACH_DEBOUNCE_MILLIS = 3_000L
+
+        /** The ambient home's five plain-language stages over the wired handshake phases. */
+        val AMBIENT_STAGE_GROUPS = listOf(
+            "ambient.stage.mfi" to setOf(HandshakeTimeline.PhaseKind.MFI),
+            "ambient.stage.usb" to setOf(HandshakeTimeline.PhaseKind.USB),
+            "ambient.stage.usb_mode" to setOf(HandshakeTimeline.PhaseKind.USB_DATA, HandshakeTimeline.PhaseKind.NETWORK),
+            "ambient.stage.auth" to setOf(
+                HandshakeTimeline.PhaseKind.LOCKDOWN,
+                HandshakeTimeline.PhaseKind.IAP2,
+                HandshakeTimeline.PhaseKind.PAIR,
+            ),
+            "ambient.stage.session" to setOf(HandshakeTimeline.PhaseKind.SESSION, HandshakeTimeline.PhaseKind.STREAMS),
+        )
         const val IAP_TUNNEL_RECONNECT_DELAY_MILLIS = 15_000L
         const val CONTROLLER_CLOSE_TIMEOUT_MILLIS = 4_000L
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
