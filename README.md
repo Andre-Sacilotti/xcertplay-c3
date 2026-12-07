@@ -1,143 +1,136 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/shilapi/xcertplay/refs/heads/master/asset/xcertplay_small.png" width="180" height="180" alt="xcertplay icon" />
-<h1><strong><font size="6">xcertplay</font></strong></h1>
-  <a href="README.md">English</a> | <a href="README.zh-CN.md">中文</a>
-  <p>An Android head-unit CarPlay receiver. It supports connecting to the MFi chip through a CH341 I2C bridge or directly through the board's I2C controller, and supports both wired and wireless CarPlay connections.</p>
+
+# xcertplay-c3
+
+**Wired CarPlay on a generic Android 8.1 head unit, built for a 2009/2010 Citroën C3.**
+
+A personal fork of [**shilapi/xcertplay**](https://github.com/shilapi/xcertplay), the open-source CarPlay receiver for Android head units.
+
+![Android 8.1](https://img.shields.io/badge/Android-8.1%20(API%2027)-3ddc84?logo=android&logoColor=white)
+![Wired CarPlay](https://img.shields.io/badge/CarPlay-wired%20USB-111?logo=apple&logoColor=white)
+![License GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
+
 </div>
 
-## Features
+## Why
 
-- CarPlay host applications for Android and Android Automotive OS.
-- Support for MFI chips connected through a CH341 bridge or native
-  `/dev/i2c-N` devices, local certificate/private-key files, and Remote MFI
-  authentication (see the API below).
-- Wired and wireless CarPlay connections.
-- CarPlay Ultra triggering (the protocol stack is untested/incomplete, but it
-  can trigger the CarPlay Ultra prompt on an iPhone).
-- Voice, navigation, and music multi-channel audio output mapped to the
-  corresponding Android channels.
-- Dynamic Activity resizing with automatic re-handshaking to the new
-  resolution.
-- Separate web pages for the main and instrument displays (the browser decodes
-  H.264/H.265 directly; the main display supports touch and audio).
-- Vehicle head-unit location reporting.
-- Android 9 (API 28) support.
+The car has an aftermarket Android head unit whose bundled app (zlink) only does **wireless** CarPlay, and the wireless link kept dropping. This fork runs CarPlay **over the USB cable** instead. It is noticeably smoother than the wireless connection.
 
-## Usage
+The CarPlay stack itself (AirPlay, iAP2, USB networking, MFi authentication) is the work of [xcertplay](https://github.com/shilapi/xcertplay). This fork adapts it to an older, cheaper head unit and adds an in-car experience on top.
 
-1. Pair your iPhone with the head unit via Bluetooth.
-2. Before a CarPlay video stream starts, tap the Settings button in the lower-right corner. You can also swipe down with three fingers to open Settings.
-3. Make sure all the settings are configured as desired.
-   To enable another entry gesture, turn on `More gestures to Settings page`. Start with one finger in the upper quarter of the left eighth of the screen, slide down along that strip, and lift in the lower quarter.
-4. Scroll to the bottom and select `Save & Reconnect`.
-5. Connect your MFi chip using the method you selected.
-6. Wait for the connection to complete, then enjoy.
+## Screenshots
 
-## Web displays
+The app follows the system language. The head unit runs in Portuguese; English strings are included.
 
-1. In Settings, under `Web displays`, enable `Main display` and/or
-   `Instrument display`, set the resolution, then tap `Save & Reconnect`.
-2. Put the browser device on the same LAN as the Android device and open the
-   address shown in Settings (`https://<IP>:8080/main` or `/cluster`; it can be
-   copied). An open page stays connected while CarPlay reconnects and resumes
-   by itself.
-3. The certificate is self-signed: each browser warns once, choose to continue.
-4. Main display page: touch with up to two fingers; while it is open the
-   phone's audio plays in the page. Tap the screen once to turn on sound
-   (a browser requirement). The microphone stays on Android.
-5. The instrument display page is view-only and needs the iPhone to provide the
-   second display stream.
+| Waiting for the iPhone | Connecting |
+|:---:|:---:|
+| ![Waiting screen with greeting, clock and a hint to plug in the iPhone](docs/screenshots/waiting.png) | ![Connecting screen showing step 4 of 5 and the list of stages](docs/screenshots/connecting.png) |
+| **Retrying after an error** | **Connected** |
+| ![Error screen with a retry countdown and Try now, Details and Export log buttons](docs/screenshots/retrying.png) | ![Connected screen saying all set, opening CarPlay](docs/screenshots/connected.png) |
 
-Use a recent Chrome, Edge, or Safari. If the browser cannot play H.265, turn
-off `HEVC (H.265)` in Settings.
+The connection screen stays out of the way: a clock while you wait, five plain-language steps while the iPhone connects, and a friendly retry screen with a one-tap log export when something fails. **Details** still opens xcertplay's full technical handshake view.
 
-## Current progress
+## The hardware
 
-It works 👍. It has been tested on car head units and phones. If you encounter
-an incompatible car head unit, please open an issue and attach your log from
-`/sdcard/Android/data/com.shilapi.xcertplay/files/logs/xcertplay.log`.
+| | |
+|---|---|
+| Car | Citroën C3 2009/2010, 1.4 GLX |
+| Head unit | Generic YT9216CJ (firmware D02022HA16), 1024×600 screen |
+| SoC | AutoChips AC8227L, ARMv7, 2 GB RAM |
+| Android | 8.1 (API 27, although the settings say "10"), kernel 3.18, no root needed |
+| Apple MFi coprocessor | Built into the head unit, on `/dev/i2c-3` (address 0x10/0x11) |
 
-Adapter board: [CH341-to-MFI](https://github.com/shilapi/ch341-to-mfi-chip)
+> **About MFi:** CarPlay requires Apple's MFi authentication coprocessor. This project talks to the chip that is already on the head unit. It contains no Apple keys or certificates.
 
-## Local MFI files
+## What this fork changes
 
-Choose `Local files` under `MFI certificate & signing target`, then use the two
-`Choose` buttons to select the certificate and private key with Android's system
-document picker. The supported formats are a DER PKCS#7 certificate (`.p7b`)
-and its matching, unencrypted DER PKCS#8 private key (`.pk8`). The app validates
-that the files match before starting the phone connection and reloads them on
-MFI reconnect.
+**Android 8.1 support.** Upstream targets Android 9+. Getting wired CarPlay running on 8.1 needed:
 
-Store the private key in a protected location. Neither file is copied into app
-preferences; only Android's persistent read permission and document URI are
-saved.
+- **USB configuration switch with kernel drivers bound.** The head unit's kernel binds `snd-usb-audio` and `usbhid` to the iPhone's audio configuration, so the switch to the CarPlay configuration failed with `EBUSY`. Android's `releaseInterface()` re-attaches those drivers right away. The fork detaches them with a raw `USBDEVFS_DISCONNECT` through JNI, then selects the configuration and confirms it in sysfs (`UsbKernelDriver`, `UsbConfigurationSwitch`).
+- **16 KiB USB transfer limit.** On Android 8.1, `UsbRequest.queue()` rejects buffers over 16 KiB and `bulkTransfer()` silently cuts them to 16 KiB. USBMUX reads and writes are now split to fit.
+- **API 28+ calls guarded**, so the app does not crash on launch, and **HEVC offered only when the unit has a hardware decoder**.
 
-## Project structure
+**Car-friendly behaviour.**
 
-| Path | Purpose |
-| --- | --- |
-| `common/` | Shared CarPlay host activity, settings UI, persistence, and app resources used by both targets. |
-| `mobile/` | Standard Android target using the shared CarPlay host UI. |
-| `automotive/` | Android Automotive OS target with the shared host UI and advanced audio channel mapping. |
-| `shared/` | Car App Library code plus the CH341, I2C, MFi, iPhone, iAP2, NCM, VPN, AirPlay, and media implementations. |
+- **Ambient connection screen** (the screenshots above), designed for glancing at night on a weak GPU.
+- **Hands-off reconnects.** Opens CarPlay on boot and reconnects as soon as the iPhone is plugged back in.
+- **Head-unit defaults.** Wired mode, and the native I2C MFi chip at `/dev/i2c-3`.
+- **No PC in the car.** *Export log* writes the session log, crash traces and logcat to a USB stick.
+- **GPS self-test** in the log: satellites, accuracy, time to first fix, and an "antenna probably unplugged" hint.
 
-## Remote MFI
+**Tested without a car.** Device tests run on an Android 8.1 emulator against QEMU's `usb-net` device, which reproduces both head-unit failures above. With the old code, the tests fail with the same errors the car logged. See [Testing](#testing).
 
-The Remote MFi client treats a remote service as an MFi chip for remote calls,
-or uses BAA authentication. Remote authentication avoids the process of
-connecting to a local MFi chip for authentication.
+## Install
 
-### Endpoints
-
-| Method | Path | Purpose | Request body | Success response | Failure response |
-| --- | --- | --- | --- | --- | --- |
-| `GET` | `/mfi/certificate` | Get the MFi chip version, certificate type, and certificate contents; cached by the client after the first call | None | Certificate JSON | `{"detail":"..."}` |
-| `POST` | `/mfi/sign` | Sign the challenge | `{"challenge":"...","requestId":"..."}` | `{"signature":"..."}` | `{"detail":"..."}` |
-| `POST` | `/mfi/reset` | Request a reset of the remote MFi chip | `{}` | `{"detail":""}` | `{"detail":"..."}` |
-
-(Optional) Standard Bearer Authentication can be used for verification.
-
-**Currently, only BAA Authentication has been tested.**
-
-## Requirements
-
-- JDK 17 or newer to launch Gradle. The daemon resolves Java 25 through the
-  Gradle toolchain.
-- Android SDK Platform 37.
-- Android 9 (API 28) or newer.
-  On Android 9, Wi-Fi P2P 5 GHz mode is unavailable and LocalOnlyHotspot is used instead.
-- Android NDK `28.2.13676358`.
-- A physical USB Host/OTG Android device and MFi hardware are required for
-  hardware validation.
+1. Build the APK (see below), or download it from Releases once one is published.
+2. Copy it to a USB stick and install it on the head unit.
+3. Plug in the iPhone. When Android asks which app to open, tick **Use by default** for xcertplay. From then on, CarPlay opens by itself.
 
 ## Build
 
-On Windows PowerShell:
+Requirements:
 
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-.\gradlew.bat :shared:testDebugUnitTest :common:lintDebug :mobile:lintDebug :automotive:lintDebug :mobile:assembleDebug :automotive:assembleDebug
+- A JDK to launch Gradle. The build runs on JDK 25 and downloads it if it is missing.
+- Android SDK platform 37
+- NDK `28.2.13676358`
+
+```sh
+./gradlew :mobile:assembleDebug
+# → mobile/build/outputs/apk/debug/mobile-debug.apk
 ```
 
-On macOS or Linux:
+## Testing
 
-```bash
-./gradlew :shared:testDebugUnitTest :common:lintDebug :mobile:lintDebug :automotive:lintDebug :mobile:assembleDebug :automotive:assembleDebug
+Unit tests run with `./gradlew testDebugUnitTest`.
+
+The device tests run on an API 27 x86 emulator with a virtual USB device attached:
+
+1. Start the emulator with a USB controller, the virtual USB network device and a network behind it:
+
+   ```sh
+   emulator -avd <api27-avd> -writable-system \
+     -qemu -device piix3-usb-uhci,id=uhci -netdev user,id=un0 -device usb-net,bus=uhci.0,netdev=un0
+   ```
+
+2. The stock image lacks the USB host feature. With `adb root && adb remount`, add `/system/etc/permissions/android.hardware.usb.host.xml` declaring `android.hardware.usb.host`, then reboot.
+3. Install both APKs from `./gradlew :mobile:assembleDebug :mobile:assembleDebugAndroidTest` and run the tests:
+
+   ```sh
+   adb shell am instrument -w -e usbNetwork true \
+     com.shilapi.xcertplay.test/com.shilapi.xcertplay.CarPlayMediaServiceLifecycleTest
+   ```
+
+   Accept the USB permission dialog the first time.
+
+Debug builds can also force each connection-screen state for screenshots:
+
+```sh
+adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_preview waiting   # connecting | failed | paused | connected | off
 ```
 
-Unsigned release APKs:
+## Roadmap
 
-```powershell
-.\gradlew.bat :mobile:assembleRelease :automotive:assembleRelease
-```
+- [x] Wired CarPlay on an Android 8.1 head unit
+- [x] Ambient connection screen
+- [x] Auto-start on boot, reconnect on replug, USB-stick log export
+- [x] GPS self-test
+- [ ] **OBD-II trip logger** with an ELM327 Wi-Fi adapter
+  - Every trip records distance, duration, average speed, engine temperature and the destination, which comes from CarPlay's route guidance.
+  - Feeds the last-trip summary on the waiting screen.
+- [ ] **Alerts**
+  - Engine temperature rising, before the gauge shows it.
+  - Low battery voltage.
+  - Check-engine codes, explained in plain Portuguese.
+- [ ] **Car data strip beside CarPlay**: a narrow band that CarPlay leaves free, showing live engine data and alerts.
+- [ ] **Voice assistant for music.** Ask in natural language ("play that Coldplay song about yellow"). A language model understands the request, and the Spotify Web API plays it on the iPhone through Spotify Connect. Siri can't do this today.
+- [ ] **Ethanol or gasoline?** Uses the car's measured consumption on each fuel to say which is cheaper. The car is flex-fuel.
+- [ ] **Self-update from GitHub Releases**, so the USB stick is no longer needed.
+- [ ] **Car GPS to the iPhone** for better navigation in tunnels and garages, plus **automatic night mode**.
 
-## Acknowledgements
+## Credits and license
 
-Thanks to [LIVI](https://github.com/f-io/LIVI) for providing important
-reference for this project.
-Thanks to the [showcase](https://github.com/amineross/showcase) project for
-providing important reference for the BAA authentication in this project.
+- **CarPlay stack:** [xcertplay](https://github.com/shilapi/xcertplay) by shilapi, licensed **GPL-3.0**. Its original README is kept in [`docs/upstream/`](docs/upstream/README.md).
+- **This fork:** also **GPL-3.0** (see [LICENSE](LICENSE)).
+- **Fonts:** [Fraunces](https://github.com/undercasetype/Fraunces) and [Inter](https://github.com/rsms/inter), under the SIL Open Font License 1.1. The license texts are in `common/src/main/assets/licenses/`.
 
-## License
-
-Licensed under the [GNU General Public License v3.0](LICENSE).
+This is a personal hobby project. It is not affiliated with Apple Inc., Stellantis or Citroën. CarPlay and iPhone are trademarks of Apple Inc. Use it at your own risk, and don't fiddle with the screen while driving.
