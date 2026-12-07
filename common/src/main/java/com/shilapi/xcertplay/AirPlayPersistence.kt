@@ -71,6 +71,10 @@ object AirPlayPersistence {
     private const val KEY_SAFE_AREA_DRAW_OUTSIDE = "safe_area_draw_outside"
     private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
     private const val KEY_GPS_TEST_PERMISSION_ASKED = "gps_test_permission_asked"
+    private const val KEY_OBD_ADAPTER_ADDRESS = "obd_adapter_address"
+    private const val KEY_OBD_ADAPTER_NAME = "obd_adapter_name"
+    private const val KEY_OBD_AUTO_CONNECT = "obd_auto_connect"
+    private const val KEY_OBD_SURVEYED_ADDRESS = "obd_surveyed_address"
     private const val KEY_LOCATION_REPORTING_ENABLED = "location_reporting_enabled"
     private const val KEY_MFI_TARGET = "mfi_target"
     private const val KEY_MFI_I2C_PATH = "mfi_i2c_path"
@@ -465,6 +469,39 @@ object AirPlayPersistence {
     fun saveGpsTestPermissionAsked(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_GPS_TEST_PERMISSION_ASKED, true)
+            .apply()
+    }
+
+    /** The chosen OBD adapter: a Bluetooth address, or a [com.shilapi.xcertplay.car.ObdAdapterChoice] pseudo-address. */
+    fun loadObdAdapter(context: Context): Pair<String, String>? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val address = prefs.getString(KEY_OBD_ADAPTER_ADDRESS, null) ?: return null
+        return address to (prefs.getString(KEY_OBD_ADAPTER_NAME, null) ?: address)
+    }
+
+    fun saveObdAdapter(context: Context, address: String?, name: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_OBD_ADAPTER_ADDRESS, address)
+            .putString(KEY_OBD_ADAPTER_NAME, name)
+            .apply()
+    }
+
+    fun loadObdAutoConnect(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OBD_AUTO_CONNECT, true)
+
+    fun saveObdAutoConnect(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_OBD_AUTO_CONNECT, enabled)
+            .apply()
+    }
+
+    /** The adapter address whose first-contact survey already ran, so it runs once per adapter. */
+    fun loadObdSurveyedAddress(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OBD_SURVEYED_ADDRESS, null)
+
+    fun saveObdSurveyedAddress(context: Context, address: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_OBD_SURVEYED_ADDRESS, address)
             .apply()
     }
 

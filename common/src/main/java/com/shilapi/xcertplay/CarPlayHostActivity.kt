@@ -152,7 +152,12 @@ import com.shilapi.xcertplay.ui.components.StatusPill
 import com.shilapi.xcertplay.ui.components.SwitchRow
 import com.shilapi.xcertplay.ui.components.TrailingValue
 import com.shilapi.xcertplay.ui.components.tabular
+import com.shilapi.xcertplay.car.CarObdController
+import com.shilapi.xcertplay.car.ObdAdapterChoice
+import com.shilapi.xcertplay.car.ObdAdapterFinder
+import com.shilapi.xcertplay.car.ObdCsvRecorder
 import com.shilapi.xcertplay.ui.home.AmbientHomeScreen
+import com.shilapi.xcertplay.ui.obd.ObdSettings
 import com.shilapi.xcertplay.ui.home.AmbientHomeState
 import com.shilapi.xcertplay.ui.home.AmbientStage
 import com.shilapi.xcertplay.ui.home.AmbientStageState
@@ -300,6 +305,12 @@ class CarPlayHostActivity : ComponentActivity() {
                 else "Vehicle speed permission denied; wheel speed remains unavailable")
             updateVehicleDataStatus()
             if (!menuOpen) requestStartupPrerequisites()
+        }
+    private val obdPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+            externalActivityInProgress = false
+            appendLog("obd: permissions ${grants.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
+            if (hasFineLocationPermission()) startGnssDiagnostics()
         }
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
@@ -611,6 +622,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private var ambientPreview by mutableStateOf<AmbientHomeState?>(null)
     private var iphoneUsbWatch: BroadcastReceiver? = null
     private var gnssDiagnostics: GnssDiagnostics? = null
+    private lateinit var carObd: CarObdController
+    private lateinit var obdFinder: ObdAdapterFinder
     private var screenLogs by mutableStateOf<List<ScreenLogLine>>(emptyList())
     private val sessionLog get() = CarPlayBackgroundSession.log
     private var gestureSequenceActive = false
@@ -720,7 +733,12 @@ class CarPlayHostActivity : ComponentActivity() {
         setContentView(buildContentView())
         applyFullscreenMode()
         watchIphoneUsb()
+        val obdLog: (String) -> Unit = { message -> runOnUiThread { appendLog(message) } }
+        carObd = CarObdController(this, obdLog)
+        obdFinder = ObdAdapterFinder(this, obdLog)
+        carObd.start()
         applyAmbientPreview(intent)
+        applyDebugObd(intent)
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
@@ -920,6 +938,7 @@ class CarPlayHostActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyAmbientPreview(intent)
+        applyDebugObd(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             val device = intent.usbDeviceExtra()
             if (device?.vendorId == APPLE_USB_VENDOR_ID) onIphoneAttached()
@@ -964,6 +983,29 @@ class CarPlayHostActivity : ComponentActivity() {
      * with waiting, connecting, failed, paused, connected or off. Ignored unless the app is
      * debuggable; it only changes what the home screen draws.
      */
+    /**
+     * Debuggable builds only: `--es obd_adapter sim:C3_KWP|sim:GENERIC_CAN|tcp:host:port|<MAC>` picks
+     * an adapter, `--ez obd_survey true` reruns the first-contact test, `--ez obd_settings true`
+     * opens the OBD settings page. Used to drive the emulator without Bluetooth.
+     */
+    private fun applyDebugObd(intent: Intent?) {
+        intent ?: return
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        intent.getStringExtra(EXTRA_OBD_ADAPTER)?.let { address ->
+            intent.removeExtra(EXTRA_OBD_ADAPTER)
+            carObd.select(address, if (address.startsWith(ObdAdapterChoice.SIMULATOR_PREFIX)) tr("obd.simulator") else address)
+        }
+        if (intent.getBooleanExtra(EXTRA_OBD_SURVEY, false)) {
+            intent.removeExtra(EXTRA_OBD_SURVEY)
+            carObd.requestSurvey()
+        }
+        if (intent.getBooleanExtra(EXTRA_OBD_SETTINGS, false)) {
+            intent.removeExtra(EXTRA_OBD_SETTINGS)
+            openSettingsMenu()
+            settingsCategory = SettingsCategory.OBD
+        }
+    }
+
     private fun applyAmbientPreview(intent: Intent?) {
         val value = intent?.getStringExtra(EXTRA_AMBIENT_PREVIEW) ?: return
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
@@ -1060,6 +1102,8 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopVehicleDiagnostics()
+        if (::carObd.isInitialized) carObd.close()
+        if (::obdFinder.isInitialized) obdFinder.close()
         gnssDiagnostics?.stop()
         gnssDiagnostics = null
         iphoneUsbWatch?.let { runCatching { unregisterReceiver(it) } }
@@ -3152,6 +3196,14 @@ class CarPlayHostActivity : ComponentActivity() {
                         stream.write("\n===== ${file.name} (${file.length()} bytes)\n".toByteArray())
                         file.inputStream().use { it.copyTo(stream) }
                     }
+                    // The newest OBD recordings, newest first, within a size budget for the stick.
+                    var obdBudget = OBD_EXPORT_MAX_BYTES
+                    for (file in ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this))) {
+                        if (file.length() > obdBudget) break
+                        obdBudget -= file.length()
+                        stream.write("\n===== obd/${file.name} (${file.length()} bytes)\n".toByteArray())
+                        file.inputStream().use { it.copyTo(stream) }
+                    }
                     // Android lets an app read its own log lines; the USB and NCM details are there.
                     stream.write("\n===== logcat (this app)\n".toByteArray())
                     try {
@@ -3247,6 +3299,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private enum class SettingsCategory(val key: String, @param:DrawableRes val icon: Int) {
         CONNECTION("connection", R.drawable.ic_ms_link),
         VEHICLE("vehicle", R.drawable.ic_ms_directions_car),
+        OBD("obd", R.drawable.ic_ms_speed),
         AUDIO("audio", R.drawable.ic_ms_graphic_eq),
         DISPLAY("display", R.drawable.ic_ms_display_settings),
         WEB("web", R.drawable.ic_ms_cast),
@@ -3519,6 +3572,15 @@ class CarPlayHostActivity : ComponentActivity() {
                 when (category) {
                     SettingsCategory.CONNECTION -> ConnectionSettings()
                     SettingsCategory.VEHICLE -> VehicleSettings()
+                    SettingsCategory.OBD -> ObdSettings(
+                        controller = carObd,
+                        finder = obdFinder,
+                        simulatorAvailable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0,
+                        onRequestPermissions = { permissions ->
+                            externalActivityInProgress = true
+                            obdPermissions.launch(permissions.toTypedArray())
+                        },
+                    )
                     SettingsCategory.AUDIO -> if (audioQualityOpen) AudioQualitySettingsContent() else AudioSettings()
                     SettingsCategory.DISPLAY -> DisplaySettings()
                     SettingsCategory.WEB -> WebDisplaySettings()
@@ -4805,6 +4867,10 @@ class CarPlayHostActivity : ComponentActivity() {
         const val MAX_RECONNECT_ATTEMPTS = 3
         const val APPLE_USB_VENDOR_ID = 0x05ac
         const val EXTRA_AMBIENT_PREVIEW = "ambient_preview"
+        const val EXTRA_OBD_ADAPTER = "obd_adapter"
+        const val EXTRA_OBD_SURVEY = "obd_survey"
+        const val EXTRA_OBD_SETTINGS = "obd_settings"
+        private const val OBD_EXPORT_MAX_BYTES = 4L * 1024 * 1024
         const val IPHONE_DETACH_DEBOUNCE_MILLIS = 3_000L
 
         /** The ambient home's five plain-language stages over the wired handshake phases. */

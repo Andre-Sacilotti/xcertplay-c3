@@ -57,6 +57,7 @@ The connection screen stays out of the way: a clock while you wait, five plain-l
 - **Head-unit defaults.** Wired mode, and the native I2C MFi chip at `/dev/i2c-3`.
 - **No PC in the car.** *Export log* writes the session log, crash traces and logcat to a USB stick.
 - **GPS self-test** in the log: satellites, accuracy, time to first fix, and an "antenna probably unplugged" hint.
+- **OBD-II (ELM327) support** in *Settings → Car (OBD)*: find and pair the adapter, *Test OBD*, and live engine data. Debug builds include a simulator, so the screens work without a car.
 
 **Tested without a car.** Device tests run on an Android 8.1 emulator against QEMU's `usb-net` device, which reproduces both head-unit failures above. With the old code, the tests fail with the same errors the car logged. See [Testing](#testing).
 
@@ -114,7 +115,12 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
 - [x] Ambient connection screen
 - [x] Auto-start on boot, reconnect on replug, USB-stick log export
 - [x] GPS self-test
-- [ ] **OBD-II trip logger** with an ELM327 Wi-Fi adapter
+- [x] **OBD-II groundwork**
+  - In-app pairing of a Bluetooth ELM327 adapter.
+  - A first-contact survey of what the car supports, written to the log.
+  - Live engine data, recorded to CSV and included in the log export.
+  - Tested against a built-in ELM327 simulator of the C3's K-line ECU.
+- [ ] **OBD-II trip logger** with the ELM327 Bluetooth adapter
   - Every trip records distance, duration, average speed, engine temperature and the destination, which comes from CarPlay's route guidance.
   - Feeds the last-trip summary on the waiting screen.
 - [ ] **Alerts**
