@@ -1,5 +1,7 @@
 package com.shilapi.xcertplay.obd.insight
 
+import com.shilapi.xcertplay.obd.ObdReading
+
 /*
  * What the app makes of the OBD readings: trips, fuel use, a virtual fuel tank, etanol vs
  * gasolina, maintenance by distance, and alerts. Pure Kotlin, no Android: the app feeds readings
@@ -190,36 +192,81 @@ sealed interface InsightEvent {
 class CarInsights(settings: InsightSettings = InsightSettings()) {
     var listener: ((InsightEvent) -> Unit)? = null
 
-    val settings: InsightSettings get() = TODO()
+    private val lock = Any()
+    private var engine = InsightEngine(settings)
+
+    /** Current settings, including the refined [InsightSettings.speedCorrection] and [InsightSettings.fuelCalibration]. */
+    val settings: InsightSettings get() = synchronized(lock) { engine.settings }
 
     /** One OBD reading. [pid] uses ObdPids numbering; -1 is the adapter's battery voltage. */
-    fun onReading(pid: Int, value: Double, atMillis: Long): Unit = TODO()
+    fun onReading(pid: Int, value: Double, atMillis: Long): Unit = update { it.onReading(pid, value, atMillis) }
+
+    /**
+     * Same as the (pid, value) form, plus the check-engine lamp from PID 01's raw bytes: its
+     * decoded value is the code count and cannot carry the lamp bit. Readings without a value are ignored.
+     */
+    fun onReading(reading: ObdReading, atMillis: Long) {
+        val value = reading.value ?: return
+        val lamp = if (reading.pid == 0x01 && reading.raw.isNotEmpty()) reading.raw[0] and 0x80 != 0 else null
+        update { it.onReading(reading.pid, value, atMillis, lamp) }
+    }
 
     /** The adapter link dropped or the engine computer went silent. */
-    fun onLinkDown(atMillis: Long): Unit = TODO()
+    fun onLinkDown(atMillis: Long): Unit = update { it.onLinkDown(atMillis) }
 
     /** Call about once a minute: ends a trip after inactivity and refreshes time-based alerts. */
-    fun onTick(atMillis: Long): Unit = TODO()
+    fun onTick(atMillis: Long): Unit = update { it.onTick(atMillis) }
 
     /** Stored codes from a survey or a periodic read, and the check-engine lamp. */
-    fun onDtcs(codes: List<String>, milOn: Boolean, atMillis: Long): Unit = TODO()
+    fun onDtcs(codes: List<String>, milOn: Boolean, atMillis: Long): Unit = update { it.onDtcs(codes, milOn, atMillis) }
 
-    fun addRefuel(refuel: Refuel): Unit = TODO()
-    fun deleteRefuel(atMillis: Long): Unit = TODO()
+    fun addRefuel(refuel: Refuel): Unit = update { it.addRefuel(refuel) }
+    fun deleteRefuel(atMillis: Long): Unit = update { it.deleteRefuel(atMillis) }
 
     /** The dashboard odometer, typed in by the user. */
-    fun setOdometer(km: Double, atMillis: Long): Unit = TODO()
+    fun setOdometer(km: Double, atMillis: Long): Unit = update { it.setOdometer(km, atMillis) }
 
-    fun markMaintenanceDone(id: String, atKm: Double?, atMillis: Long): Unit = TODO()
-    fun updateMaintenanceItem(item: MaintenanceItem): Unit = TODO()
-    fun updateSettings(settings: InsightSettings): Unit = TODO()
+    fun markMaintenanceDone(id: String, atKm: Double?, atMillis: Long): Unit = update { it.markMaintenanceDone(id, atKm, atMillis) }
+    fun updateMaintenanceItem(item: MaintenanceItem): Unit = update { it.updateMaintenanceItem(item) }
+    fun updateSettings(settings: InsightSettings): Unit = update { it.updateSettings(settings) }
 
     /** Hides an alert until it clears and is raised again, or for 30 minutes. */
-    fun dismiss(alertKey: String, atMillis: Long): Unit = TODO()
+    fun dismiss(alertKey: String, atMillis: Long): Unit = update { it.dismiss(alertKey, atMillis) }
 
-    fun snapshot(atMillis: Long): InsightSnapshot = TODO()
+    fun snapshot(atMillis: Long): InsightSnapshot = synchronized(lock) { engine.snapshot(atMillis) }
 
     /** Whole state as text; [restore] reads any earlier version of it and ignores what it can't parse. */
-    fun save(): String = TODO()
-    fun restore(text: String, atMillis: Long): Unit = TODO()
+    fun save(): String = synchronized(lock) { InsightStore.save(engine) }
+
+    /**
+     * Replaces the whole state with [text]. A trip the app died in is closed at its last reading
+     * when that is 3 minutes or more before [atMillis] (emitting [InsightEvent.TripEnded]);
+     * otherwise it goes on with the next readings.
+     */
+    fun restore(text: String, atMillis: Long) {
+        val events = synchronized(lock) {
+            val restored = InsightStore.restore(text, engine.settings)
+            restored.afterRestore(atMillis)
+            engine = restored
+            drain()
+        }
+        dispatch(events)
+    }
+
+    private inline fun <T> update(block: (InsightEngine) -> T): T {
+        val (result, events) = synchronized(lock) { block(engine) to drain() }
+        dispatch(events)
+        return result
+    }
+
+    private fun drain(): List<InsightEvent> {
+        if (engine.events.isEmpty()) return emptyList()
+        return engine.events.toList().also { engine.events.clear() }
+    }
+
+    // Outside the lock, so a listener may call back (snapshot, dismiss) from any thread.
+    private fun dispatch(events: List<InsightEvent>) {
+        val target = listener ?: return
+        events.forEach(target)
+    }
 }

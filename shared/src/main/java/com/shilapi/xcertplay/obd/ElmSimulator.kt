@@ -21,7 +21,8 @@ import kotlin.math.sin
  * The adapter side mimics a v1.5 clone closely enough for a real client: echo on after ATZ,
  * ATE/ATL/ATS/ATH respected, "SEARCHING..." on the first request after ATSP0, "STOPPED" when the
  * client talks over a reply, '>' prompts. The ECU side is a small engine model driven by [clock]:
- * ignition on, engine starts after [ENGINE_START_SECONDS], warms from 25 °C to ~90 °C and then
+ * ignition on (battery 12.4 V), the starter pulls the battery to ~10.2 V for the last second
+ * before the engine starts at [ENGINE_START_SECONDS], then it warms from 25 °C to ~90 °C and
  * loops idle / accelerate / cruise / brake. [delayScale] multiplies every simulated delay
  * (search, ATZ, per-request latency) so tests can run the same dialogue in a fraction of the time.
  */
@@ -39,6 +40,13 @@ class ElmSimulator(
 
         /** The C3 with the key out: the adapter answers, the ECU never does. */
         IGNITION_OFF,
+
+        /**
+         * The C3 with a radiator fan that never switches on, in heavier traffic: each loop starts
+         * with a 2-minute stop, and once warm the coolant climbs towards ~112 °C whenever the car
+         * idles, cooling back down when it moves.
+         */
+        C3_FAN_FAIL,
 
         /** An adapter that swallows everything, to exercise timeouts. */
         SILENT,
@@ -73,6 +81,7 @@ class ElmSimulator(
     }
 
     private val startMillis = clock()
+    private val fanFails = profile == Profile.C3_FAN_FAIL
 
     // Adapter settings, reset by ATZ / ATD; the protocol choice survives a reset like on a real chip.
     private var echo = true
@@ -423,22 +432,30 @@ class ElmSimulator(
                 throttle = CLOSED_THROTTLE, pedal = 15.7, map = BAROMETRIC_KPA, advance = 0.0, shortTrim = 0.0,
                 longTrim = 3.1, fuelSystem = 0, frontO2 = 0.1, rearO2 = 0.1, lambda = 1.0, airFlow = 0.0,
                 fuelRate = 0.0, torque = 0.0, catalyst = 25.0, runSeconds = 0.0,
-                battery = if (car.ignitionOn) 12.4 else 12.2,
+                battery = when {
+                    !car.ignitionOn -> 12.2
+                    runTime >= -CRANK_SECONDS -> CRANK_VOLTS
+                    else -> 12.4
+                },
             )
         }
         val warmth = 1 - exp(-runTime / WARM_UP_SECONDS)
         var coolant = 25 + 65 * warmth
         if (coolant > 85) coolant += 1.5 * sin(runTime / 45)
         val cold = coolant < 40
-        // Idle for the first 20 s of running, then a 90 s loop around the block.
-        val phase = if (runTime < 20) 0.0 else (runTime - 20) % 90
+        // Idle for the first 20 s of running, then a 90 s loop around the block (after a long stop
+        // in traffic when the fan fails, so it shows).
+        val stop = if (fanFails) TRAFFIC_STOP_SECONDS else 0.0
+        val phase = if (runTime < 20) 0.0 else (runTime - 20) % (90 + stop)
+        val lap = phase - stop
         val (mode, speed) = when {
-            phase < 15 -> Phase.IDLE to 0.0
-            phase < 30 -> Phase.ACCELERATE to (phase - 15) / 15 * 60
-            phase < 60 -> Phase.CRUISE to 60 + 3 * sin(phase)
-            phase < 72 -> Phase.BRAKE to 60 * (72 - phase) / 12
+            lap < 15 -> Phase.IDLE to 0.0
+            lap < 30 -> Phase.ACCELERATE to (lap - 15) / 15 * 60
+            lap < 60 -> Phase.CRUISE to 60 + 3 * sin(lap)
+            lap < 72 -> Phase.BRAKE to 60 * (72 - lap) / 12
             else -> Phase.IDLE to 0.0
         }
+        if (fanFails) coolant = fanFailCoolant(coolant, if (runTime < 20) runTime else lap, stop)
         val idle = 850 + 350 * ((60 - coolant) / 35).coerceIn(0.0, 1.0) + 15 * sin(t * 3)
         val ratio = when {
             speed < 15 -> 110.0
@@ -513,6 +530,25 @@ class ElmSimulator(
 
     private enum class Phase { IDLE, ACCELERATE, CRUISE, BRAKE }
 
+    /**
+     * Coolant without a radiator fan, from the thermostat-regulated [coolant] and the position
+     * [lap] in the loop (negative during the traffic stop). Stopped, only the fan moves air
+     * through the radiator, so the coolant climbs towards [FAN_FAIL_PEAK_C]; moving, the air
+     * stream cools it back. Closed form, so the engine stays a pure function of time.
+     */
+    private fun fanFailCoolant(coolant: Double, lap: Double, stop: Double): Double {
+        // Fades in during the warm-up: a cold engine has heat to spare.
+        val warm = ((coolant - 75) / 10).coerceIn(0.0, 1.0)
+        // The stop runs from lap 72 of one loop to lap 15 of the next.
+        val stopLength = 18 + stop + 15
+        val heat = warm * (FAN_FAIL_PEAK_C - coolant)
+        return when {
+            lap >= 72 -> coolant + heat * (1 - exp(-(lap - 72) / HEAT_SECONDS))
+            lap < 15 -> coolant + heat * (1 - exp(-(lap + stop + 18) / HEAT_SECONDS))
+            else -> coolant + heat * (1 - exp(-stopLength / HEAT_SECONDS)) * exp(-(lap - 15) / COOL_SECONDS)
+        }
+    }
+
     private fun resetSettings() {
         echo = true
         linefeeds = false
@@ -556,6 +592,14 @@ class ElmSimulator(
         const val SEARCH_MILLIS = 2_000L
         const val BUS_INIT_MILLIS = 300L
         const val ENGINE_START_SECONDS = 3.0
+
+        /** The starter turns for the last second before the engine runs, pulling the battery down. */
+        const val CRANK_SECONDS = 1.0
+        const val CRANK_VOLTS = 10.2
+        const val TRAFFIC_STOP_SECONDS = 120.0
+        const val FAN_FAIL_PEAK_C = 113.0
+        const val HEAT_SECONDS = 50.0
+        const val COOL_SECONDS = 25.0
         const val WARM_UP_SECONDS = 180.0
         const val CLOSED_THROTTLE = 14.5
         const val BAROMETRIC_KPA = 93.0
