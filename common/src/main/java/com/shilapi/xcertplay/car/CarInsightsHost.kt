@@ -27,7 +27,8 @@ import java.util.concurrent.TimeUnit
  * publishes what the UI shows as Compose state on the main thread.
  */
 class CarInsightsHost(context: Context, private val log: (String) -> Unit) : CarObdController.Observer {
-    private val file = File(context.applicationContext.filesDir, STATE_FILE)
+    private val appContext = context.applicationContext
+    private val file = File(appContext.filesDir, STATE_FILE)
     private val insights = CarInsights()
     private val main = Handler(Looper.getMainLooper())
     private val worker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -77,7 +78,17 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         worker.execute { publish(atMillis) }
     }
 
+    /** Called on the main thread after the survey report was written, so the stick can be synced. */
+    var onReportSaved: (() -> Unit)? = null
+
     override fun onSurvey(result: ObdSurveyResult, atMillis: Long) {
+        // The readable report is what a person (and the stick) gets; save it even if the
+        // survey failed halfway, because the error lines matter then.
+        worker.execute {
+            CarReport.write(appContext, result, snapshot, atMillis)
+            log("car report: ${CarReport.NAME} saved, ${result.readings.size} readings, ok=${result.ok}")
+            main.post { onReportSaved?.invoke() }
+        }
         val codes = result.storedDtcs?.map { it.code } ?: return
         insights.onDtcs(codes, result.monitor?.milOn == true, atMillis)
         dirty = true

@@ -469,7 +469,7 @@
   "car.maintenance.over_days": "{value} days overdue",
   "stick.section": "USB stick",
   "stick.allow": "Allow access to the USB stick",
-  "stick.allow.support": "With the stick plugged in, allow once. Then every time it's plugged in the app saves the log and car data to it and offers to install a new version.",
+  "stick.allow.support": "With the USB stick plugged in, allow it once. After that, every time you plug it in the app saves the log, the car report (carro.txt) and the recordings, and offers to install a new build.",
   "stick.copy_now": "Save to the stick now",
   "stick.copying": "Saving…",
   "stick.present": "Stick plugged in",

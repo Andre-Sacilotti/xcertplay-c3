@@ -467,7 +467,7 @@
   "car.maintenance.over_days": "atrasado {value} dias",
   "stick.section": "Pendrive",
   "stick.allow": "Permitir acesso ao pendrive",
-  "stick.allow.support": "Com o pendrive plugado, permita uma vez. Depois, sempre que plugar, o app salva o log e os dados do carro nele e oferece instalar versão nova.",
+  "stick.allow.support": "Com o pendrive plugado, permita uma vez. Depois, sempre que plugar, o app salva o log, o resultado do carro (carro.txt) e as gravações nele, e oferece instalar versão nova.",
   "stick.copy_now": "Salvar no pendrive agora",
   "stick.copying": "Salvando…",
   "stick.present": "Pendrive plugado",

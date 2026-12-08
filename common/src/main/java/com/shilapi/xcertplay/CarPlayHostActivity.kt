@@ -157,6 +157,7 @@ import com.shilapi.xcertplay.ui.components.SwitchRow
 import com.shilapi.xcertplay.ui.components.TrailingValue
 import com.shilapi.xcertplay.ui.components.tabular
 import com.shilapi.xcertplay.car.CarObdController
+import com.shilapi.xcertplay.car.CarReport
 import com.shilapi.xcertplay.car.ObdAdapterChoice
 import com.shilapi.xcertplay.car.ObdAdapterFinder
 import com.shilapi.xcertplay.car.ObdCsvRecorder
@@ -785,6 +786,7 @@ class CarPlayHostActivity : ComponentActivity() {
             this, obdLog,
             writeLog = { stream -> writeLogExport(stream, obdBudget = 0L) },
             recordings = { ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this)) },
+            report = { CarReport.file(this) },
             onCopied = { ok, text ->
                 Toast.makeText(
                     this,
@@ -793,6 +795,8 @@ class CarPlayHostActivity : ComponentActivity() {
                 ).show()
             },
         )
+        // A finished survey writes carro.txt; if the stick is plugged, save it right away.
+        insightsHost.onReportSaved = { stickSync.check(force = true) }
         watchUsbStick()
         stickSync.check(force = false)
         window.decorView.postDelayed(themeTicker, THEME_CHECK_MILLIS)

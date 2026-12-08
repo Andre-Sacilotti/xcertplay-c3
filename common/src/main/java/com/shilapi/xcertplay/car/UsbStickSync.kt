@@ -37,6 +37,8 @@ class UsbStickSync(
     /** Writes the app log and the car data, without the OBD recordings (those are copied as files). */
     private val writeLog: (OutputStream) -> Unit,
     private val recordings: () -> List<File>,
+    /** The readable car report (`carro.txt`), saved when a survey finishes; null before one ran. */
+    private val report: () -> File? = { null },
     /** On the main thread after each copy: true when it worked, with a short description. */
     private val onCopied: (ok: Boolean, text: String) -> Unit = { _, _ -> },
 ) {
@@ -154,6 +156,7 @@ class UsbStickSync(
             val folder = childDirectory(tree, root, FOLDER)
             val logDoc = createFile(folder, "text/plain", "xcertplay-$stamp.txt")
             open(logDoc).use { writeLog(it) }
+            val reportCopied = copyReport(tree, folder)
             val obdFolder = childDirectory(tree, folder, "obd")
             val existing = children(tree, obdFolder).associateBy { it.name }
             var copied = 0
@@ -167,7 +170,7 @@ class UsbStickSync(
                 copied++
             }
             pruneLogs(tree, folder)
-            "xcertplay-$stamp.txt + $copied OBD"
+            "xcertplay-$stamp.txt" + (if (reportCopied) " + carro.txt" else "") + " + $copied OBD"
         }
         val text = result.fold(
             onSuccess = { "ok $stamp: $it" },
@@ -182,6 +185,15 @@ class UsbStickSync(
             busy = false
             onCopied(result.isSuccess, text)
         }
+    }
+
+    /** Overwrites `carro.txt` with the newest one, so the stick always has a single report. */
+    private fun copyReport(tree: Uri, folder: Uri): Boolean {
+        val source = report()?.takeIf { it.isFile } ?: return false
+        children(tree, folder).firstOrNull { it.name == NAME }?.let { delete(it.uri) }
+        val doc = createFile(folder, "text/plain", NAME)
+        open(doc).use { out -> source.inputStream().use { it.copyTo(out) } }
+        return true
     }
 
     private fun findOffer(tree: Uri) {
@@ -304,6 +316,7 @@ class UsbStickSync(
 
     private companion object {
         const val PREFS = "usb_stick"
+        const val NAME = "carro.txt"
         const val KEY_TREE = "tree"
         const val KEY_STATUS = "status"
         const val KEY_LAST_SYNC = "last_sync"
