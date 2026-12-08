@@ -58,6 +58,11 @@ The connection screen stays out of the way: a clock while you wait, five plain-l
 - **No PC in the car.** *Export log* writes the session log, crash traces and logcat to a USB stick.
 - **GPS self-test** in the log: satellites, accuracy, time to first fix, and an "antenna probably unplugged" hint.
 - **OBD-II (ELM327) support** in *Settings → Car (OBD)*: find and pair the adapter, *Test OBD*, and live engine data. Debug builds include a simulator, so the screens work without a car.
+- **Car panel** from the car icon in the CarPlay dock: engine temperature, battery and charging, live consumption, the estimated tank, the trip, and *ethanol or gasoline?*.
+- **Spoken alerts** for an overheating engine, a radiator fan that doesn't switch on, battery and alternator trouble, and the check-engine lamp.
+- **Wheel speed to the iPhone** from OBD, so Maps and Waze keep moving in tunnels and garages.
+- **USB stick sync.** Plugging the stick in saves the log and the car data, and offers to install a new build found on it.
+- **Automatic night mode** at sunset, from the head unit's GPS.
 
 **Tested without a car.** Device tests run on an Android 8.1 emulator against QEMU's `usb-net` device, which reproduces both head-unit failures above. With the old code, the tests fail with the same errors the car logged. See [Testing](#testing).
 
@@ -120,18 +125,18 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
   - A first-contact survey of what the car supports, written to the log.
   - Live engine data, recorded to CSV and included in the log export.
   - Tested against a built-in ELM327 simulator of the C3's K-line ECU.
-- [ ] **OBD-II trip logger** with the ELM327 Bluetooth adapter
-  - Every trip records distance, duration, average speed, engine temperature and the destination, which comes from CarPlay's route guidance.
-  - Feeds the last-trip summary on the waiting screen.
-- [ ] **Alerts**
-  - Engine temperature rising, before the gauge shows it.
-  - Low battery voltage.
-  - Check-engine codes, explained in plain Portuguese.
+- [x] **Trips, fuel and maintenance**
+  - Trip logger: distance, time, idle time, consumption and cost.
+  - Refuel log with a virtual tank, because the C3 doesn't report its fuel level. Full tank to full tank refuels calibrate the consumption estimate.
+  - Ethanol or gasoline? from the car's own measured consumption on each fuel.
+  - Odometer and service reminders.
+- [x] **Alerts**: engine temperature, radiator fan, battery at cranking, alternator, check-engine codes, low fuel.
+- [x] **Wheel speed to the iPhone** and **automatic night mode**
+- [x] **USB stick sync and update offer.** The head unit has no root, so the system installer still asks to confirm.
+- [ ] **Refine against real drives**: thresholds, the fuel model and the fan temperature, from the recordings.
 - [ ] **Car data strip beside CarPlay**: a narrow band that CarPlay leaves free, showing live engine data and alerts.
 - [ ] **Voice assistant for music.** Ask in natural language ("play that Coldplay song about yellow"). A language model understands the request, and the Spotify Web API plays it on the iPhone through Spotify Connect. Siri can't do this today.
-- [ ] **Ethanol or gasoline?** Uses the car's measured consumption on each fuel to say which is cheaper. The car is flex-fuel.
 - [ ] **Self-update from GitHub Releases**, so the USB stick is no longer needed.
-- [ ] **Car GPS to the iPhone** for better navigation in tunnels and garages, plus **automatic night mode**.
 
 ## Credits and license
 

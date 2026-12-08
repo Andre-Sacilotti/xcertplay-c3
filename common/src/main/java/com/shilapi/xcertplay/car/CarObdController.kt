@@ -33,6 +33,19 @@ import java.util.concurrent.ConcurrentHashMap
 class CarObdController(context: Context, private val log: (String) -> Unit) {
     enum class Phase { OFF, CONNECTING, SURVEYING, LIVE, RETRYING }
 
+    /** Gets every reading and link event; called on the OBD worker threads, so it must be quick. */
+    interface Observer {
+        fun onReading(reading: ObdReading, atMillis: Long)
+        fun onLinkDown(atMillis: Long)
+        fun onSurvey(result: ObdSurveyResult, atMillis: Long)
+    }
+
+    @Volatile var observer: Observer? = null
+
+    /** Latest vehicle speed in km/h and the [SystemClock.elapsedRealtime] it was read at. */
+    @Volatile var latestSpeed: Pair<Double, Long>? = null
+        private set
+
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val lock = Object()
@@ -93,6 +106,8 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
             lock.notifyAll()
         }
         activeLink?.let { runCatching { it.close() } }
+        latestSpeed = null
+        tellObserver { it.onLinkDown(System.currentTimeMillis()) }
         main.post { phase = Phase.OFF; detail = null; progress = null; live = emptyList() }
     }
 
@@ -159,6 +174,7 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                         if (!current(token)) break
                         if (result.ok) AirPlayPersistence.saveObdSurveyedAddress(appContext, address)
                         main.post { survey = result; progress = null }
+                        tellObserver { it.onSurvey(result, System.currentTimeMillis()) }
                         result.supported
                     } else {
                         client.supportedPids()
@@ -181,6 +197,7 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                     if (!current(token)) break
                     log("obd: connection ended: ${error.message}; retrying in ${backoffMillis / 1000} s")
                     setPhase(token, Phase.RETRYING, error.message)
+                    tellObserver { it.onLinkDown(System.currentTimeMillis()) }
                     failed = true
                 } finally {
                     monitor?.stop()
@@ -232,6 +249,8 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         latest[reading.pid] = reading
         recorder.record(reading)
         val now = SystemClock.elapsedRealtime()
+        if (reading.pid == SPEED_PID) reading.value?.let { latestSpeed = it to now }
+        tellObserver { it.onReading(reading, System.currentTimeMillis()) }
         if (now - lastSummaryMillis >= SUMMARY_PERIOD_MILLIS) {
             lastSummaryMillis = now
             log("obd: live ${summary()}")
@@ -246,6 +265,26 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         }, LIVE_REFRESH_MILLIS)
     }
 
+    @Volatile private var observerFailures = 0
+    @Volatile private var lastObserverFailureLog = -60_000L
+
+    private inline fun tellObserver(event: (Observer) -> Unit) {
+        val target = observer ?: return
+        try {
+            event(target)
+        } catch (e: Throwable) {
+            // Trip and alert bookkeeping must never take the OBD link, or the app and CarPlay
+            // with it, down: an Error on the monitor thread would kill the process.
+            // At most a line a minute: a persistent bug would otherwise log every reading.
+            val now = SystemClock.elapsedRealtime()
+            observerFailures++
+            if (now - lastObserverFailureLog >= 60_000L) {
+                lastObserverFailureLog = now
+                log("obd: observer failed ($observerFailures so far): $e")
+            }
+        }
+    }
+
     private fun summary(): String = LIVE_ORDER.mapNotNull { pid ->
         latest[pid]?.let { reading ->
             val name = if (pid < 0) "battery" else ObdPids.get(pid)?.nameEn ?: "%02X".format(pid)
@@ -254,7 +293,10 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
     }.joinToString(" ")
 
     private fun setPhase(token: Int, value: Phase, info: String?) {
-        if (value != Phase.LIVE) latest.clear()
+        if (value != Phase.LIVE) {
+            latest.clear()
+            latestSpeed = null
+        }
         main.post {
             if (!current(token)) return@post
             phase = value
@@ -269,6 +311,7 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         private const val MAX_RETRY_MILLIS = 60_000L
         private const val SUMMARY_PERIOD_MILLIS = 60_000L
         private const val LIVE_REFRESH_MILLIS = 500L
+        private const val SPEED_PID = 0x0D
 
         /** Display and summary order: what a driver cares about first; -1 is the battery voltage. */
         private val LIVE_ORDER = listOf(0x05, -1, 0x0C, 0x0D, 0x04, 0x0B, 0x11, 0x0F, 0x0E, 0x06, 0x07, 0x2F, 0x33, 0x46, 0x01)

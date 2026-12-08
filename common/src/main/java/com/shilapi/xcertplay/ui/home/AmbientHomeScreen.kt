@@ -151,6 +151,8 @@ fun AmbientHomeScreen(
     onShowDetails: () -> Unit,
     onExportLog: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Opens the car panel (OBD data, refuels); null hides the button. */
+    onOpenCar: (() -> Unit)? = null,
 ) {
     val displayDensity = LocalResources.current.displayMetrics.density
     val physical = remember(displayDensity) { Density(displayDensity, fontScale = 1f) }
@@ -167,7 +169,15 @@ fun AmbientHomeScreen(
                     if (showClock) {
                         SmallClock(m, Modifier.align(Alignment.TopStart).padding(start = m.d(72), top = m.d(40)))
                     }
-                    GearButton(m, onOpenSettings, Modifier.align(Alignment.TopEnd).padding(top = m.d(24), end = m.d(24)))
+                    Row(
+                        Modifier.align(Alignment.TopEnd).padding(top = m.d(24), end = m.d(24)),
+                        horizontalArrangement = Arrangement.spacedBy(m.d(16)),
+                    ) {
+                        if (onOpenCar != null) {
+                            GearButton(m, onOpenCar, icon = R.drawable.ic_ms_directions_car, description = tr("car.open"))
+                        }
+                        GearButton(m, onOpenSettings)
+                    }
                 } else {
                     // Narrow or portrait: one scrolling column under a clock-and-gear bar.
                     Column(
@@ -179,6 +189,10 @@ fun AmbientHomeScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             if (showClock) SmallClock(m)
                             Spacer(Modifier.weight(1f))
+                            if (onOpenCar != null) {
+                                GearButton(m, onOpenCar, icon = R.drawable.ic_ms_directions_car, description = tr("car.open"))
+                                Spacer(Modifier.width(m.d(16)))
+                            }
                             GearButton(m, onOpenSettings)
                         }
                         Spacer(Modifier.height(m.d(32)))
@@ -639,7 +653,13 @@ private fun SmallClock(m: AmbientMetrics, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GearButton(m: AmbientMetrics, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun GearButton(
+    m: AmbientMetrics,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    @androidx.annotation.DrawableRes icon: Int = R.drawable.ic_ms_settings,
+    description: String = tr("home.open_settings"),
+) {
     Box(
         modifier
             .size(m.touch)
@@ -649,10 +669,10 @@ private fun GearButton(m: AmbientMetrics, onClick: () -> Unit, modifier: Modifie
         contentAlignment = Alignment.Center,
     ) {
         LvIcon(
-            R.drawable.ic_ms_settings,
+            icon,
             tint = AmbientPalette.Muted,
             size = m.d(30),
-            description = tr("home.open_settings"),
+            description = description,
         )
     }
 }

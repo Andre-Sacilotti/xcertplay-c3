@@ -41,6 +41,8 @@ fun ObdSettings(
     finder: ObdAdapterFinder,
     simulatorAvailable: Boolean,
     onRequestPermissions: (List<String>) -> Unit,
+    speedToPhone: Boolean,
+    onSpeedToPhone: (Boolean) -> Unit,
 ) {
     val found = remember { mutableStateListOf<ObdAdapterFinder.Candidate>() }
     var scanning by remember { mutableStateOf(false) }
@@ -149,6 +151,14 @@ fun ObdSettings(
                     support = tr("obd.auto_connect.support"),
                     checked = controller.autoConnect,
                     onCheckedChange = controller::changeAutoConnect,
+                )
+            }
+            row {
+                SwitchRow(
+                    title = tr("obd.speed_to_phone"),
+                    support = tr("obd.speed_to_phone.support"),
+                    checked = speedToPhone,
+                    onCheckedChange = onSpeedToPhone,
                 )
             }
             row {

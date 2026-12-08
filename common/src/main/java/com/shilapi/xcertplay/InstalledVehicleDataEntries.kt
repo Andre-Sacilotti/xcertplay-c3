@@ -1,5 +1,7 @@
 package com.shilapi.xcertplay
 
+import com.shilapi.xcertplay.car.CarObdController
+import com.shilapi.xcertplay.car.ObdVehicleDataEntry
 import com.shilapi.xcertplay.vehicle.profile.VehicleProfile
 import com.shilapi.xcertplay.vehicle.source.VehicleDataEntry
 
@@ -9,7 +11,8 @@ import com.shilapi.xcertplay.vehicle.source.VehicleDataEntry
  * there is more than one, and CarPlay reads whichever entry is selected.
  */
 internal object InstalledVehicleDataEntries {
-    fun all(jsonProfile: () -> VehicleProfile): List<VehicleDataEntry> = listOf(
+    fun all(jsonProfile: () -> VehicleProfile, obd: () -> CarObdController?): List<VehicleDataEntry> = listOf(
         JsonProfileVehicleDataEntry(jsonProfile),
+        ObdVehicleDataEntry(obd),
     )
 }

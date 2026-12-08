@@ -15,6 +15,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.location.LocationManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.graphics.Bitmap
@@ -85,6 +86,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -203,6 +207,18 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import com.shilapi.xcertplay.car.CarAlertSound
+import com.shilapi.xcertplay.car.CarInsightsHost
+import com.shilapi.xcertplay.car.ObdVehicleDataEntry
+import com.shilapi.xcertplay.car.UsbStickSync
+import com.shilapi.xcertplay.obd.insight.AlertLevel
+import com.shilapi.xcertplay.ui.car.AlertCard
+import com.shilapi.xcertplay.ui.car.CarPanel
+import com.shilapi.xcertplay.ui.car.FuelSettings
+import com.shilapi.xcertplay.ui.car.MaintenanceSettings
+import com.shilapi.xcertplay.ui.car.RefuelForm
+import com.shilapi.xcertplay.ui.car.UsbStickSettings
+import com.shilapi.xcertplay.vehicle.SunTimes
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -311,6 +327,11 @@ class CarPlayHostActivity : ComponentActivity() {
             externalActivityInProgress = false
             appendLog("obd: permissions ${grants.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
             if (hasFineLocationPermission()) startGnssDiagnostics()
+        }
+    private val stickAccess =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            externalActivityInProgress = false
+            stickSync.onAccessResult(result.data?.data?.takeIf { result.resultCode == RESULT_OK })
         }
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
@@ -501,7 +522,9 @@ class CarPlayHostActivity : ComponentActivity() {
     private var vehicleProfileSource by mutableStateOf("")
     private var vehicleProfileMessage by mutableStateOf("")
     private val bundledProfileNames by lazy { VehicleProfileRepository(this).bundledProfiles() }
-    private val vehicleDataEntries by lazy { InstalledVehicleDataEntries.all { selectedVehicleProfile() } }
+    private val vehicleDataEntries by lazy {
+        InstalledVehicleDataEntries.all({ selectedVehicleProfile() }, { if (::carObd.isInitialized) carObd else null })
+    }
     private val vehicleProfileImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) lifecycleScope.launch {
             runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { VehicleProfileRepository(this@CarPlayHostActivity).import(uri) } }
@@ -601,7 +624,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var menuOpen by mutableStateOf(false)
     private var settingsCategory by mutableStateOf<SettingsCategory?>(null)
     private var settingsTwoPane = false
-    private var darkMode = false
+    private var darkMode by mutableStateOf(false)
     private var activeAirPlaySession: AirPlaySession? = null
     private var activeScreenStreamTypes = mutableSetOf<Int>()
     private var mainStreamActive by mutableStateOf(false)
@@ -624,6 +647,21 @@ class CarPlayHostActivity : ComponentActivity() {
     private var gnssDiagnostics: GnssDiagnostics? = null
     private lateinit var carObd: CarObdController
     private lateinit var obdFinder: ObdAdapterFinder
+    private lateinit var insightsHost: CarInsightsHost
+    private lateinit var alertSound: CarAlertSound
+    private lateinit var stickSync: UsbStickSync
+    private var mediaWatch: BroadcastReceiver? = null
+    /** The car panel over CarPlay or the home screen (CarPlay's car icon, or the home button). */
+    private var carPanelOpen by mutableStateOf(false)
+    private var refuelFormOpen by mutableStateOf(false)
+    private var themeChoice by mutableStateOf(ThemeChoice.AUTO)
+    private val forkPrefs by lazy { getSharedPreferences(FORK_PREFS, MODE_PRIVATE) }
+    private val themeTicker = object : Runnable {
+        override fun run() {
+            refreshDarkMode()
+            window.decorView.postDelayed(this, THEME_CHECK_MILLIS)
+        }
+    }
     private var screenLogs by mutableStateOf<List<ScreenLogLine>>(emptyList())
     private val sessionLog get() = CarPlayBackgroundSession.log
     private var gestureSequenceActive = false
@@ -723,7 +761,8 @@ class CarPlayHostActivity : ComponentActivity() {
         IconVectors.preload(applicationContext.resources, HOME_SCREEN_ICONS)
         initializeSessionLog()
         I18n.init(this)
-        darkMode = isDarkMode(resources.configuration.uiMode)
+        themeChoice = ThemeChoice.entries.firstOrNull { it.key == forkPrefs.getString(KEY_THEME, null) } ?: ThemeChoice.AUTO
+        darkMode = computeDarkMode(resources.configuration, log = true)
         prepareEdgeToEdgeWindow()
         advancedAudioChannelMappingSupported =
             resources.getBoolean(R.bool.config_advanced_audio_channel_mapping)
@@ -736,7 +775,27 @@ class CarPlayHostActivity : ComponentActivity() {
         val obdLog: (String) -> Unit = { message -> runOnUiThread { appendLog(message) } }
         carObd = CarObdController(this, obdLog)
         obdFinder = ObdAdapterFinder(this, obdLog)
+        insightsHost = CarInsightsHost(this, obdLog)
+        alertSound = CarAlertSound(this, obdLog)
+        insightsHost.onAlertRaised = { alert -> alertSound.play(alert) }
+        carObd.observer = insightsHost
+        applyObdSpeedDefault()
         carObd.start()
+        stickSync = UsbStickSync(
+            this, obdLog,
+            writeLog = { stream -> writeLogExport(stream, obdBudget = 0L) },
+            recordings = { ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this)) },
+            onCopied = { ok, text ->
+                Toast.makeText(
+                    this,
+                    if (ok) tr("stick.copied") else tr("stick.copy_failed", "error" to text),
+                    Toast.LENGTH_LONG,
+                ).show()
+            },
+        )
+        watchUsbStick()
+        stickSync.check(force = false)
+        window.decorView.postDelayed(themeTicker, THEME_CHECK_MILLIS)
         applyAmbientPreview(intent)
         applyDebugObd(intent)
         onBackPressedDispatcher.addCallback(
@@ -1082,12 +1141,7 @@ class CarPlayHostActivity : ComponentActivity() {
         // Only reached for language changes if `locale` is ever added to configChanges;
         // otherwise the system recreates the activity and onCreate reloads the strings.
         I18n.refresh(this)
-        val nextDarkMode = isDarkMode(newConfig.uiMode)
-        if (nextDarkMode != darkMode) {
-            darkMode = nextDarkMode
-            syncAirPlayDarkMode()
-            styleClusterPreviewControls()
-        }
+        refreshDarkMode(newConfig)
         applyFullscreenMode()
         mainFrame?.post {
             val frame = mainFrame ?: return@post
@@ -1104,6 +1158,12 @@ class CarPlayHostActivity : ComponentActivity() {
         stopVehicleDiagnostics()
         if (::carObd.isInitialized) carObd.close()
         if (::obdFinder.isInitialized) obdFinder.close()
+        if (::insightsHost.isInitialized) insightsHost.close()
+        if (::alertSound.isInitialized) alertSound.close()
+        if (::stickSync.isInitialized) stickSync.close()
+        mediaWatch?.let { runCatching { unregisterReceiver(it) } }
+        mediaWatch = null
+        window.decorView.removeCallbacks(themeTicker)
         gnssDiagnostics?.stop()
         gnssDiagnostics = null
         iphoneUsbWatch?.let { runCatching { unregisterReceiver(it) } }
@@ -1195,7 +1255,7 @@ class CarPlayHostActivity : ComponentActivity() {
         // Areas without a composable underneath pass touches through to the layers below.
         val compose = ComposeView(this).apply {
             setContent {
-                XcertplayTheme {
+                XcertplayTheme(darkTheme = darkMode) {
                     HostOverlay()
                 }
             }
@@ -1987,7 +2047,8 @@ class CarPlayHostActivity : ComponentActivity() {
             audioSupportedFormats = AudioQualityCapabilities.cached()?.allowedFormatBits,
             manufacturer = normalizedManufacturer(),
             model = normalizedModel(),
-            oemLabel = oemLabel,
+            // The car icon in the CarPlay dock opens the car panel; give it a name when none is set.
+            oemLabel = oemLabel.ifBlank { tr("car.title") },
             icons = listOf(loadAirPlayIcon()),
         )
     }
@@ -2212,6 +2273,14 @@ class CarPlayHostActivity : ComponentActivity() {
                     setConnectionStage("CarPlay session ended; reconnecting")
                     appendLog("AirPlay session ended; reconnecting from scratch")
                     reconnectAfterLoss("AirPlay session ended")
+                }
+            }
+
+            override fun onHostUiRequested(session: AirPlaySession) {
+                // The car icon in the CarPlay dock: show the car panel over the video.
+                runOnUiThread {
+                    appendLog("CarPlay asked for the car screen")
+                    if (!menuOpen) carPanelOpen = true
                 }
             }
 
@@ -3182,40 +3251,10 @@ class CarPlayHostActivity : ComponentActivity() {
 
     /** Copies the session log files to [uri] (for example a file on a USB stick), so no PC is needed. */
     private fun exportLogTo(uri: Uri) {
-        val logDirectory = File(getExternalFilesDir(null) ?: filesDir, "logs")
         Thread({
             val error = try {
-                val files = logDirectory.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
                 val output = contentResolver.openOutputStream(uri) ?: error("cannot open the destination")
-                output.use { stream ->
-                    stream.write(
-                        ("xcertplay log export ${Build.MANUFACTURER} ${Build.MODEL} " +
-                            "sdk=${Build.VERSION.SDK_INT} files=${files.size}\n").toByteArray(),
-                    )
-                    for (file in files) {
-                        stream.write("\n===== ${file.name} (${file.length()} bytes)\n".toByteArray())
-                        file.inputStream().use { it.copyTo(stream) }
-                    }
-                    // The newest OBD recordings, newest first, within a size budget for the stick.
-                    var obdBudget = OBD_EXPORT_MAX_BYTES
-                    for (file in ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this))) {
-                        if (file.length() > obdBudget) break
-                        obdBudget -= file.length()
-                        stream.write("\n===== obd/${file.name} (${file.length()} bytes)\n".toByteArray())
-                        file.inputStream().use { it.copyTo(stream) }
-                    }
-                    // Android lets an app read its own log lines; the USB and NCM details are there.
-                    stream.write("\n===== logcat (this app)\n".toByteArray())
-                    try {
-                        val logcat = ProcessBuilder("logcat", "-d", "-v", "threadtime", "--pid=${Process.myPid()}")
-                            .redirectErrorStream(true)
-                            .start()
-                        logcat.inputStream.use { it.copyTo(stream) }
-                        logcat.waitFor()
-                    } catch (exception: Exception) {
-                        stream.write("logcat unavailable: ${exception.message}\n".toByteArray())
-                    }
-                }
+                output.use { writeLogExport(it, OBD_EXPORT_MAX_BYTES) }
                 null
             } catch (exception: Exception) {
                 Log.e(TAG, "log export failed", exception)
@@ -3231,6 +3270,251 @@ class CarPlayHostActivity : ComponentActivity() {
             }
         }, "xcertplay-log-export").start()
     }
+
+    /**
+     * The log export: session logs, the car data, the newest OBD recordings within [obdBudget]
+     * bytes (the USB stick copy passes 0 and copies them as separate files), and logcat.
+     */
+    private fun writeLogExport(stream: java.io.OutputStream, obdBudget: Long) {
+        val logDirectory = File(getExternalFilesDir(null) ?: filesDir, "logs")
+        val files = logDirectory.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
+        stream.write(
+            ("xcertplay log export ${Build.MANUFACTURER} ${Build.MODEL} " +
+                "sdk=${Build.VERSION.SDK_INT} files=${files.size}\n").toByteArray(),
+        )
+        for (file in files) {
+            stream.write("\n===== ${file.name} (${file.length()} bytes)\n".toByteArray())
+            file.inputStream().use { it.copyTo(stream) }
+        }
+        if (::insightsHost.isInitialized) {
+            stream.write("\n===== ${CarInsightsHost.STATE_FILE}\n".toByteArray())
+            runCatching { stream.write(insightsHost.exportText().toByteArray()) }
+                .onFailure { stream.write("car data unavailable: $it\n".toByteArray()) }
+        }
+        // The newest OBD recordings, newest first, within a size budget for the stick.
+        var budget = obdBudget
+        for (file in ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this))) {
+            if (file.length() > budget) break
+            budget -= file.length()
+            stream.write("\n===== obd/${file.name} (${file.length()} bytes)\n".toByteArray())
+            file.inputStream().use { it.copyTo(stream) }
+        }
+        // Android lets an app read its own log lines; the USB and NCM details are there.
+        stream.write("\n===== logcat (this app)\n".toByteArray())
+        try {
+            val logcat = ProcessBuilder("logcat", "-d", "-v", "threadtime", "--pid=${Process.myPid()}")
+                .redirectErrorStream(true)
+                .start()
+            logcat.inputStream.use { it.copyTo(stream) }
+            logcat.waitFor()
+        } catch (exception: Exception) {
+            stream.write("logcat unavailable: ${exception.message}\n".toByteArray())
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Car features: car panel, alerts, refuels, USB stick, OBD speed for CarPlay, night theme
+    // ---------------------------------------------------------------------------------------
+
+    @Composable
+    private fun BoxScope.CarOverlays() {
+        if (!::insightsHost.isInitialized || safeAreaEditorActive) return
+        val snapshot = insightsHost.snapshot
+        if (carPanelOpen && !menuOpen) {
+            CarPanel(
+                phase = carObd.phase,
+                adapterChosen = carObd.adapter != null,
+                live = carObd.live,
+                snapshot = snapshot,
+                onClose = { carPanelOpen = false },
+                onRefuel = { refuelFormOpen = true },
+                onDismissAlert = { insightsHost.dismiss(it.key) },
+                onOpenSettings = {
+                    carPanelOpen = false
+                    openSettingsMenu()
+                    settingsCategory = SettingsCategory.FUEL
+                },
+            )
+        } else if (!menuOpen) {
+            // Over CarPlay or the home screen only warnings and critical alerts; info waits for the panel.
+            insightsHost.alerts.firstOrNull { it.level != AlertLevel.INFO }?.let { alert ->
+                AlertCard(
+                    alert,
+                    onDismiss = { insightsHost.dismiss(alert.key) },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp).widthIn(max = 760.dp),
+                )
+            }
+        }
+        if (refuelFormOpen) {
+            RefuelForm(
+                snapshot = snapshot,
+                onDismiss = { refuelFormOpen = false },
+                onSave = { refuel, typedOdometer ->
+                    typedOdometer?.let(insightsHost::setOdometer)
+                    insightsHost.addRefuel(refuel)
+                    refuelFormOpen = false
+                },
+            )
+        }
+        val suspected = insightsHost.refuelSuspected
+        val stopped = (carObd.live.firstOrNull { it.pid == 0x0D }?.value ?: 0.0) < 3.0
+        if (suspected != null && !refuelFormOpen && stopped) {
+            AlertDialog(
+                onDismissRequest = { insightsHost.refuelSuspected = null },
+                title = { Text(tr("car.refuel.suspected.title")) },
+                text = {
+                    Text(
+                        tr(
+                            "car.refuel.suspected.body",
+                            "before" to suspected.levelBeforePercent.roundToInt(),
+                            "after" to suspected.levelAfterPercent.roundToInt(),
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { insightsHost.refuelSuspected = null; refuelFormOpen = true }) { Text(tr("car.refuel.button")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { insightsHost.refuelSuspected = null }) { Text(tr("car.refuel.suspected.no")) }
+                },
+            )
+        }
+        stickSync.offer?.let { offer ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text(tr("stick.update.title")) },
+                text = { Text(tr("stick.update.body", "name" to offer.name, "size" to "%.1f".format(offer.bytes / 1_048_576.0))) },
+                confirmButton = {
+                    TextButton(onClick = { installFromStick(offer) }) { Text(tr("stick.update.install")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { stickSync.dismissOffer(offer) }) { Text(tr("stick.update.later")) }
+                },
+            )
+        }
+    }
+
+    private fun installFromStick(offer: UsbStickSync.ApkOffer) {
+        try {
+            externalActivityInProgress = true
+            startActivity(stickSync.installIntent(offer))
+        } catch (exception: Exception) {
+            externalActivityInProgress = false
+            appendLog("usb stick: installer did not open: $exception")
+            Toast.makeText(this, tr("stick.update.failed", "error" to (exception.message ?: exception.javaClass.simpleName)), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun requestStickAccess() {
+        try {
+            externalActivityInProgress = true
+            stickAccess.launch(stickSync.accessIntent())
+        } catch (exception: Exception) {
+            externalActivityInProgress = false
+            appendLog("usb stick: access request failed: $exception")
+        }
+    }
+
+    /** Copies to the stick when it is plugged in; the grant decides whether it is the right one. */
+    private fun watchUsbStick() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                appendLog("usb stick: ${intent.action?.substringAfterLast('.')} ${intent.data}")
+                stickSync.check(force = intent.action == Intent.ACTION_MEDIA_MOUNTED)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addDataScheme("file")
+        }
+        registerReceiver(receiver, filter)
+        mediaWatch = receiver
+    }
+
+    private fun obdSpeedToPhone(): Boolean =
+        vehicleDataConfig.sourceId == ObdVehicleDataEntry.ID && vehicleDataConfig.isEnabled(VehicleDataFeature.WHEEL_SPEED)
+
+    /** Takes effect on the next CarPlay connection: the wheel speed is declared at identification. */
+    private fun setObdSpeedToPhone(enabled: Boolean) {
+        vehicleDataConfig = if (enabled) {
+            vehicleDataConfig.copy(sourceId = ObdVehicleDataEntry.ID).with(VehicleDataFeature.WHEEL_SPEED, true)
+        } else {
+            vehicleDataConfig.copy(sourceId = com.shilapi.xcertplay.vehicle.source.VehicleDataEntries.DEFAULT_ID)
+                .with(VehicleDataFeature.WHEEL_SPEED, false)
+        }
+        AirPlayPersistence.saveVehicleDataConfig(this, vehicleDataConfig)
+        forkPrefs.edit().putBoolean(KEY_OBD_SPEED_DEFAULT_APPLIED, true).apply()
+        appendLog("obd: speed to iPhone ${if (enabled) "on" else "off"} (next CarPlay connection)")
+    }
+
+    /** Speed to the iPhone is on by default once an adapter is chosen; the user can turn it off. */
+    private fun applyObdSpeedDefault() {
+        if (carObd.adapter == null || forkPrefs.getBoolean(KEY_OBD_SPEED_DEFAULT_APPLIED, false)) return
+        setObdSpeedToPhone(true)
+    }
+
+    private fun changeTheme(choice: ThemeChoice) {
+        themeChoice = choice
+        forkPrefs.edit().putString(KEY_THEME, choice.key).apply()
+        refreshDarkMode(log = true)
+    }
+
+    private fun refreshDarkMode(configuration: Configuration = resources.configuration, log: Boolean = false) {
+        val next = computeDarkMode(configuration, log)
+        if (next == darkMode) return
+        darkMode = next
+        appendLog("theme: ${if (next) "dark" else "light"} (${themeChoice.key})")
+        syncAirPlayDarkMode()
+        styleClusterPreviewControls()
+        applySystemBarAppearance()
+    }
+
+    private fun computeDarkMode(configuration: Configuration, log: Boolean): Boolean = when (themeChoice) {
+        ThemeChoice.LIGHT -> false
+        ThemeChoice.DARK -> true
+        ThemeChoice.SYSTEM -> isDarkMode(configuration.uiMode)
+        ThemeChoice.AUTO -> {
+            val (latitude, longitude, source) = sunLocation()
+            val night = SunTimes.isNight(latitude, longitude, System.currentTimeMillis())
+            if (log) appendLog("theme: auto night=$night at %.2f,%.2f ($source)".format(java.util.Locale.US, latitude, longitude))
+            night
+        }
+    }
+
+    /**
+     * Where to compute sunset for: the newest fix Android has (GPS, network or passive), saved so
+     * it survives a cold start without a fix; São Paulo until the unit has ever had one.
+     */
+    private fun sunLocation(): Triple<Double, Double, String> {
+        if (hasFineLocationPermission()) {
+            val manager = getSystemService(LocationManager::class.java)
+            val fix = runCatching {
+                manager?.getProviders(false).orEmpty()
+                    .mapNotNull { provider -> runCatching { manager?.getLastKnownLocation(provider) }.getOrNull() }
+                    .maxByOrNull { it.time }
+            }.getOrNull()
+            if (fix != null) {
+                forkPrefs.edit()
+                    .putFloat(KEY_SUN_LATITUDE, fix.latitude.toFloat())
+                    .putFloat(KEY_SUN_LONGITUDE, fix.longitude.toFloat())
+                    .apply()
+                return Triple(fix.latitude, fix.longitude, fix.provider ?: "fix")
+            }
+        }
+        if (forkPrefs.contains(KEY_SUN_LATITUDE)) {
+            return Triple(
+                forkPrefs.getFloat(KEY_SUN_LATITUDE, 0f).toDouble(),
+                forkPrefs.getFloat(KEY_SUN_LONGITUDE, 0f).toDouble(),
+                "saved",
+            )
+        }
+        return Triple(DEFAULT_SUN_LATITUDE, DEFAULT_SUN_LONGITUDE, "default")
+    }
+
+    private enum class ThemeChoice(val key: String) { AUTO("auto"), LIGHT("light"), DARK("dark"), SYSTEM("system") }
 
     private fun launchLogExport() {
         externalActivityInProgress = true
@@ -3300,6 +3584,8 @@ class CarPlayHostActivity : ComponentActivity() {
         CONNECTION("connection", R.drawable.ic_ms_link),
         VEHICLE("vehicle", R.drawable.ic_ms_directions_car),
         OBD("obd", R.drawable.ic_ms_speed),
+        FUEL("fuel", R.drawable.ic_ms_local_gas_station),
+        MAINTENANCE("maintenance", R.drawable.ic_ms_build),
         AUDIO("audio", R.drawable.ic_ms_graphic_eq),
         DISPLAY("display", R.drawable.ic_ms_display_settings),
         WEB("web", R.drawable.ic_ms_cast),
@@ -3341,6 +3627,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     onShowDetails = { technicalHomeVisible = true },
                     onExportLog = ::launchLogExport,
                     modifier = Modifier.graphicsLayer { alpha = homeAlpha.value },
+                    onOpenCar = { carPanelOpen = true },
                 )
                 homeVisible -> HomeScreen(
                     timeline = handshakeTimeline,
@@ -3364,6 +3651,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     Text(tr("ambient.action.back"))
                 }
             }
+            CarOverlays()
         }
     }
 
@@ -3572,7 +3860,10 @@ class CarPlayHostActivity : ComponentActivity() {
                 when (category) {
                     SettingsCategory.CONNECTION -> ConnectionSettings()
                     SettingsCategory.VEHICLE -> VehicleSettings()
-                    SettingsCategory.OBD -> ObdSettings(
+                    SettingsCategory.OBD -> {
+                        // The first adapter turns on speed for CarPlay right away, not at the next app start.
+                        LaunchedEffect(carObd.adapter) { applyObdSpeedDefault() }
+                        ObdSettings(
                         controller = carObd,
                         finder = obdFinder,
                         simulatorAvailable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0,
@@ -3580,6 +3871,20 @@ class CarPlayHostActivity : ComponentActivity() {
                             externalActivityInProgress = true
                             obdPermissions.launch(permissions.toTypedArray())
                         },
+                        speedToPhone = obdSpeedToPhone(),
+                        onSpeedToPhone = ::setObdSpeedToPhone,
+                    )
+                    }
+                    SettingsCategory.FUEL -> FuelSettings(
+                        snapshot = insightsHost.snapshot,
+                        onRefuel = { refuelFormOpen = true },
+                        onDeleteRefuel = { insightsHost.deleteRefuel(it.atMillis) },
+                    )
+                    SettingsCategory.MAINTENANCE -> MaintenanceSettings(
+                        snapshot = insightsHost.snapshot,
+                        onSetOdometer = insightsHost::setOdometer,
+                        onDone = insightsHost::markMaintenanceDone,
+                        onUpdateItem = insightsHost::updateMaintenanceItem,
                     )
                     SettingsCategory.AUDIO -> if (audioQualityOpen) AudioQualitySettingsContent() else AudioSettings()
                     SettingsCategory.DISPLAY -> DisplaySettings()
@@ -4268,6 +4573,18 @@ class CarPlayHostActivity : ComponentActivity() {
 
     @Composable
     private fun DisplaySettings() {
+        SectionHeader(tr("theme.section"))
+        SettingsGroup {
+            row {
+                SegmentedRow(
+                    title = tr("theme.title"),
+                    support = tr("theme.support"),
+                    options = ThemeChoice.entries.map { it to tr("theme.${it.key}") },
+                    selected = themeChoice,
+                    onSelected = ::changeTheme,
+                )
+            }
+        }
         SectionHeader(tr("settings.display.resolution"))
         val fpsValues = remember {
             (AirPlayDisplaySettings.MIN_FPS..AirPlayDisplaySettings.MAX_FPS step AirPlayDisplaySettings.FPS_STEP).toList()
@@ -4623,6 +4940,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     @Composable
     private fun DiagnosticsSettings() {
+        UsbStickSettings(stickSync, onAllow = ::requestStickAccess)
         SectionHeader(tr("settings.diagnostics.monitoring"))
         SettingsGroup {
             row {
@@ -4870,7 +5188,15 @@ class CarPlayHostActivity : ComponentActivity() {
         const val EXTRA_OBD_ADAPTER = "obd_adapter"
         const val EXTRA_OBD_SURVEY = "obd_survey"
         const val EXTRA_OBD_SETTINGS = "obd_settings"
-        private const val OBD_EXPORT_MAX_BYTES = 4L * 1024 * 1024
+        private const val OBD_EXPORT_MAX_BYTES = 8L * 1024 * 1024
+        private const val FORK_PREFS = "xcertplay_c3"
+        private const val KEY_THEME = "theme"
+        private const val KEY_SUN_LATITUDE = "sun_latitude"
+        private const val KEY_SUN_LONGITUDE = "sun_longitude"
+        private const val KEY_OBD_SPEED_DEFAULT_APPLIED = "obd_speed_default_applied"
+        private const val THEME_CHECK_MILLIS = 60_000L
+        private const val DEFAULT_SUN_LATITUDE = -23.55
+        private const val DEFAULT_SUN_LONGITUDE = -46.63
         const val IPHONE_DETACH_DEBOUNCE_MILLIS = 3_000L
 
         /** The ambient home's five plain-language stages over the wired handshake phases. */
