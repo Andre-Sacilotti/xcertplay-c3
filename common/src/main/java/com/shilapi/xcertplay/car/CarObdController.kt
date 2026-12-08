@@ -163,8 +163,9 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                     val session = openLink(address) { opening -> link = opening; activeLink = opening }
                     if (!current(token)) break
                     val client = ObdClient(session, log)
-                    val init = client.initialize()
+                    val init = client.initialize(AirPlayPersistence.loadObdProtocol(appContext))
                     if (!init.ok) throw IOException(init.error ?: "engine computer did not answer")
+                    init.protocol?.number?.let { AirPlayPersistence.saveObdProtocol(appContext, it) }
                     val protocol = init.protocol?.description
                     backoffMillis = FIRST_RETRY_MILLIS
                     val supported = if (surveyRequested || AirPlayPersistence.loadObdSurveyedAddress(appContext) != address) {
@@ -175,6 +176,9 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                         if (result.ok) AirPlayPersistence.saveObdSurveyedAddress(appContext, address)
                         main.post { survey = result; progress = null }
                         tellObserver { it.onSurvey(result, System.currentTimeMillis()) }
+                        // Going "live" on a failed survey would show only the battery and hide
+                        // the real problem; let the retry loop surface the error instead.
+                        if (!result.ok) throw IOException(result.error ?: "survey failed")
                         result.supported
                     } else {
                         client.supportedPids()

@@ -74,6 +74,7 @@ object AirPlayPersistence {
     private const val KEY_OBD_ADAPTER_ADDRESS = "obd_adapter_address"
     private const val KEY_OBD_ADAPTER_NAME = "obd_adapter_name"
     private const val KEY_OBD_AUTO_CONNECT = "obd_auto_connect"
+    private const val KEY_OBD_PROTOCOL = "obd_protocol"
     private const val KEY_OBD_SURVEYED_ADDRESS = "obd_surveyed_address"
     private const val KEY_LOCATION_REPORTING_ENABLED = "location_reporting_enabled"
     private const val KEY_MFI_TARGET = "mfi_target"
@@ -496,6 +497,16 @@ object AirPlayPersistence {
     }
 
     /** The adapter address whose first-contact survey already ran, so it runs once per adapter. */
+    /** The ELM protocol number this car answered on last time, e.g. "5" for KWP fast. */
+    fun loadObdProtocol(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OBD_PROTOCOL, null)
+
+    fun saveObdProtocol(context: Context, number: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_OBD_PROTOCOL, number)
+            .apply()
+    }
+
     fun loadObdSurveyedAddress(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OBD_SURVEYED_ADDRESS, null)
 

@@ -84,8 +84,19 @@ class ObdSurvey(
     }
 
     private fun survey(state: State, throughputSeconds: Int) {
-        progress("1/10 Conectando ao adaptador e procurando o protocolo do carro (pode levar uns 10 s)…")
-        val init = client.initialize()
+        val linked = client.protocol
+        progress(
+            if (linked != null) "1/10 Usando a conexão já aberta…"
+            else "1/10 Conectando ao adaptador e procurando o protocolo do carro (pode levar uns 10 s)…",
+        )
+        // An ATZ on a live link makes K-line clones forget the protocol, and the fresh search
+        // then fails with "SEARCHING... UNABLE TO CONNECT" even with the engine running.
+        val init = if (linked != null) {
+            report("init: reusing the open link, protocol ${linked.number} ${linked.description}; adapter not reset")
+            ObdClient.InitResult(true, client.adapterName, linked, null)
+        } else {
+            client.initialize()
+        }
         state.adapter = init.adapter
         state.protocol = init.protocol
         report("adapter=\"${init.adapter ?: "none"}\" init ok=${init.ok}")

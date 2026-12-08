@@ -84,6 +84,9 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
 
     /** Set by [initialize]; read lazily from the adapter when someone needs it before that. */
     @Volatile var protocol: ObdProtocol? = null
+
+    /** The adapter's ATZ banner ("ELM327 v1.5"), remembered for the survey when it reuses a link. */
+    @Volatile var adapterName: String? = null
         private set
 
     /** Scales every timeout; tests against a sped-up simulator shrink it. */
@@ -94,8 +97,16 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
     /** The last reply this thread received, for reports and NO DATA bookkeeping. */
     internal val lastReply: ElmReply? get() = lastReplies.get()
 
-    /** ATZ, ATE0, ATL0, ATS0, ATH0, ATAT1, ATSP0, then 0100 (protocol search can take ~10 s), then ATDP/ATDPN. */
-    fun initialize(): InitResult {
+    /**
+     * ATZ, ATE0, ATL0, ATS0, ATH0, ATAT1, the protocol, 0100 (the search can take ~10 s), then
+     * ATDP/ATDPN.
+     *
+     * [preferredProtocol] is the number this car answered on last time (see [protocol]). K-line
+     * clones often fail their own search right after ATZ — the reply is "SEARCHING... UNABLE TO
+     * CONNECT" 5 s later, even with the engine running — while a locked protocol answers in about
+     * a second, so it is tried first, with the auto search as fallback for another car.
+     */
+    fun initialize(preferredProtocol: String? = null): InitResult {
         protocol = null
         return try {
             var reset = command("ATZ", 3_000)
@@ -106,16 +117,15 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
                 return InitResult(false, null, null, "O adaptador OBD não respondeu. Confira se ele está encaixado na tomada OBD e pareado.")
             }
             val adapter = reset.lines.lastOrNull { it.contains("ELM", ignoreCase = true) } ?: reset.lines.lastOrNull()
+            adapterName = adapter
             log("obd: init: adapter \"${adapter ?: "?"}\"")
-            for (setup in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0")) {
+            for (setup in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) {
                 val reply = command(setup, 1_000)
                 // Some clones reject ATAT1; the rest still works, so only note it.
                 if (!reply.ok) log("obd: init: $setup -> ${reply.error} \"${ElmParser.printable(reply.raw)}\"")
             }
-            val search = command("0100", 20_000)
-            val answered = ElmParser.messages(search.lines).any { it.size >= 2 && it[0] == 0x41 && it[1] == 0x00 }
-            if (!answered) {
-                log("obd: init: 0100 failed after ${search.elapsedMillis} ms: ${search.error} \"${ElmParser.printable(search.raw)}\"")
+            val search = searchCar(preferredProtocol)
+            if (!isSupportedAnswer(search)) {
                 return InitResult(false, adapter, null, searchError(search.error))
             }
             val found = readProtocol()
@@ -127,6 +137,32 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
             InitResult(false, null, null, "A conexão com o adaptador caiu (${e.message}).")
         }
     }
+
+    /**
+     * 0100 with the locked protocol first, then a plain auto search, up to [SEARCH_ATTEMPTS]
+     * times. Retrying without another ATZ is what usually gets a flaky clone through.
+     */
+    private fun searchCar(preferredProtocol: String?): ElmReply {
+        val locked = preferredProtocol?.trim()?.uppercase()?.takeIf { it.matches(LOCKABLE_PROTOCOL) }
+        var last: ElmReply? = null
+        for (attempt in 1..SEARCH_ATTEMPTS) {
+            val setup = if (attempt == 1 && locked != null) "ATSP$locked" else "ATSP0"
+            command(setup, 1_000)
+            val reply = command("0100", 20_000)
+            if (isSupportedAnswer(reply)) {
+                if (attempt > 1) log("obd: init: 0100 answered on attempt $attempt with $setup")
+                return reply
+            }
+            log("obd: init: 0100 attempt $attempt/$SEARCH_ATTEMPTS ($setup) failed after ${reply.elapsedMillis} ms: ${reply.error} \"${ElmParser.printable(reply.raw)}\"")
+            last = reply
+            // Trying again straight away tends to fail the same way; a short pause helps.
+            if (attempt < SEARCH_ATTEMPTS) Thread.sleep(SEARCH_PAUSE_MILLIS)
+        }
+        return last!!
+    }
+
+    private fun isSupportedAnswer(reply: ElmReply): Boolean =
+        ElmParser.messages(reply.lines).any { it.size >= 2 && it[0] == 0x41 && it[1] == 0x00 }
 
     /** AT@1 (many clones answer "?"; returns null then). */
     @Throws(IOException::class)
@@ -276,9 +312,9 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
 
     private fun searchError(error: ElmError?): String = when (error) {
         ElmError.UNABLE_TO_CONNECT, ElmError.BUS_INIT_ERROR ->
-            "O adaptador respondeu, mas a central do motor não (${error.name}). Ligue a ignição e tente de novo."
+            "O adaptador respondeu, mas a central do motor não (${error.name}). Confira a ignição e tente de novo."
         ElmError.NO_DATA ->
-            "A central do motor não respondeu (NO_DATA). Ligue a ignição e tente de novo."
+            "A central do motor não respondeu (NO_DATA). Confira a ignição e tente de novo."
         ElmError.TIMEOUT ->
             "O adaptador não terminou a busca do protocolo a tempo (TIMEOUT). Tente de novo com a ignição ligada."
         ElmError.CAN_ERROR, ElmError.BUS_ERROR ->
@@ -288,6 +324,9 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
     }
 
     private companion object {
+        const val SEARCH_ATTEMPTS = 3
+        const val SEARCH_PAUSE_MILLIS = 400L
+        val LOCKABLE_PROTOCOL = Regex("[1-9A-C]")
         val VOLTS = Regex("([0-9]+(?:[.,][0-9]+)?)\\s*V?", RegexOption.IGNORE_CASE)
     }
 }
