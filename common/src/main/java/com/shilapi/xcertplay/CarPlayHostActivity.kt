@@ -3880,8 +3880,9 @@ class CarPlayHostActivity : ComponentActivity() {
                     Text(tr("ambient.action.back"))
                 }
             }
-            CarOverlays()
+            // Under the legacy overlays (refuel form and prompts), which may span the strip's column.
             StripLayer()
+            CarOverlays()
             DashLayer()
         }
     }
