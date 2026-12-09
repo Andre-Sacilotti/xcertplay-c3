@@ -32,6 +32,18 @@ class GnssDiagnostics(context: Context, private val log: (String) -> Unit) {
     private var lastLocation: Location? = null
     private var maxSatellitesSeen = 0
 
+    /** For Início 2's GPS line: a fix in the last 30 s, satellites used (or seen), time to first fix. */
+    fun homeStatus(): com.shilapi.xcertplay.ui.dash.home.HomeGpsStatus? {
+        if (!running) return null
+        val location = lastLocation
+        val fix = location != null && SystemClock.elapsedRealtime() - location.elapsedRealtimeNanos / 1_000_000 <= FIX_FRESH_MILLIS
+        return com.shilapi.xcertplay.ui.dash.home.HomeGpsStatus(
+            fix = fix,
+            satellites = (if (fix) satellitesUsed else satellitesSeen).takeIf { it > 0 },
+            firstFixSeconds = firstFixMillis?.let { it / 1000 },
+        )
+    }
+
     private val statusCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
             var used = 0
@@ -132,6 +144,7 @@ class GnssDiagnostics(context: Context, private val log: (String) -> Unit) {
     }
 
     private companion object {
+        private const val FIX_FRESH_MILLIS = 30_000L
         const val SUMMARY_PERIOD_MILLIS = 30_000L
         const val SLOW_PERIOD_MILLIS = 300_000L
         const val FAST_PHASE_MILLIS = 300_000L

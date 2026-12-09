@@ -676,9 +676,99 @@ class CarPlayHostActivity : ComponentActivity() {
             obd = if (::carObd.isInitialized) carObd else null,
             stick = if (::stickSync.isInitialized) stickSync else null,
             tracks = if (::tripTracks.isInitialized) tripTracks else null,
+            home = homeActions,
+            settings = settingsActions,
+            diagnostics = diagnosticsActions,
             strip = stripActions,
         )
     }
+
+    /** The old ambient home over Início, for the connection stages and errors (Início's connection line). */
+    private var classicHomeVisible by mutableStateOf(false)
+
+    /** An update the user asked to install from Ajustes; it opens after the backup copy to the stick. */
+    private var pendingInstall: UsbStickSync.ApkOffer? = null
+
+    /** Callbacks waiting for the next stick copy (the mechanic's report); called with whether it worked. */
+    private val afterStickCopy = ArrayList<(Boolean) -> Unit>()
+
+    /** Início: the iPhone connection line and the GPS state. */
+    private val homeActions = object : com.shilapi.xcertplay.ui.dash.home.HomeActions {
+        override fun connectionLine(): String = when (val state = ambientHomeState()) {
+            AmbientHomeState.Waiting -> tr("ambient.waiting.title")
+            is AmbientHomeState.Connecting ->
+                (state.stages.lastOrNull { it.state == AmbientStageState.ACTIVE } ?: state.stages.lastOrNull { it.state == AmbientStageState.DONE })
+                    ?.let { "${it.label}…" } ?: tr("ambient.waiting.title")
+            is AmbientHomeState.Failed -> tr("ambient.error.title")
+            AmbientHomeState.Connected -> tr("ambient.connected.subtitle")
+        }
+
+        override fun connectionFailed(): Boolean = ambientHomeState() is AmbientHomeState.Failed
+
+        override fun openConnectionDetails() {
+            classicHomeVisible = true
+        }
+
+        override fun openSettings(nav: com.shilapi.xcertplay.ui.dash.DashNav) {
+            nav.open(com.shilapi.xcertplay.ui.dash.DashRoute.Settings())
+        }
+
+        override fun gpsStatus(): com.shilapi.xcertplay.ui.dash.home.HomeGpsStatus? = gnssDiagnostics?.homeStatus()
+    }
+
+    /** Ajustes: the old settings, permissions, the adapter finder, the log, the stick and updates. */
+    private val settingsActions = object : com.shilapi.xcertplay.ui.dash.settings.SettingsActions {
+        override fun openLegacySettings() = openSettingsMenu()
+
+        override fun requestPermissions(permissions: List<String>) {
+            if (permissions.isEmpty()) return
+            this@CarPlayHostActivity.requestPermissions(permissions.toTypedArray(), DASH_PERMISSION_REQUEST)
+        }
+
+        override fun log(line: String) = appendLog(line)
+
+        override fun adapterFinder(): ObdAdapterFinder? = if (::obdFinder.isInitialized) obdFinder else null
+
+        override fun exportLog() = launchLogExport()
+
+        override fun requestStickAccess() = this@CarPlayHostActivity.requestStickAccess()
+
+        override fun installUpdate(offer: UsbStickSync.ApkOffer) {
+            // "Antes de instalar, o app faz backup no pendrive": copy first, install when it is done.
+            pendingInstall = offer
+            stickSync.check(force = true)
+            window.decorView.postDelayed({
+                // No copy reported (no access or no stick): install anyway, the data stays on the unit.
+                pendingInstall?.let { pendingInstall = null; installFromStick(it) }
+            }, STICK_COPY_WAIT_MILLIS)
+        }
+    }
+
+    /** Diagnóstico: the mechanic's report, saved on the unit and copied to the stick. */
+    private val diagnosticsActions = object : com.shilapi.xcertplay.ui.dash.diagnostics.DiagnosticsActions {
+        override fun saveMechanicReport(text: String, done: (com.shilapi.xcertplay.ui.dash.diagnostics.ReportSaved) -> Unit) {
+            val saved = runCatching { mechanicReportFile().writeText(text) }
+            if (saved.isFailure) {
+                appendLog("mechanic report: not saved: ${saved.exceptionOrNull()}")
+                done(com.shilapi.xcertplay.ui.dash.diagnostics.ReportSaved.FAILED)
+                return
+            }
+            appendLog("mechanic report: saved ${text.length} chars")
+            var answered = false
+            val answer: (Boolean) -> Unit = { copied ->
+                if (!answered) {
+                    answered = true
+                    done(if (copied) com.shilapi.xcertplay.ui.dash.diagnostics.ReportSaved.STICK else com.shilapi.xcertplay.ui.dash.diagnostics.ReportSaved.DEVICE)
+                }
+            }
+            afterStickCopy += answer
+            stickSync.check(force = true)
+            // Without a stick (or access) no copy is reported: it is kept on the unit.
+            window.decorView.postDelayed({ afterStickCopy.remove(answer); answer(false) }, STICK_COPY_WAIT_MILLIS)
+        }
+    }
+
+    private fun mechanicReportFile() = java.io.File(filesDir, "mecanico.txt")
 
     /**
      * The strip beside CarPlay (ui/dash/strip): its side and width in pixels while the active
@@ -868,15 +958,19 @@ class CarPlayHostActivity : ComponentActivity() {
                     java.io.File(filesDir, PlaceNames.FILE_NAME),
                     tripTracks.namesFile,
                     CarObdController.ecuIdentityFile(this),
+                    mechanicReportFile(),
                 )
             },
             folders = {
                 mapOf(
                     "marcas" to CarInsightsHost.marksDirectory(this).listFiles().orEmpty().filter { it.isFile }.sortedBy { it.name },
                     "viagens" to tripTracks.trackFiles(),
+                    "gps" to com.shilapi.xcertplay.ui.dash.settings.GpsTest.nmeaDirectory(this).listFiles().orEmpty().filter { it.isFile }.sortedBy { it.name },
                 )
             },
             onCopied = { ok, text ->
+                afterStickCopy.toList().also { afterStickCopy.clear() }.forEach { it(ok) }
+                pendingInstall?.let { pendingInstall = null; installFromStick(it) }
                 Toast.makeText(
                     this,
                     if (ok) tr("stick.copied") else tr("stick.copy_failed", "error" to text),
@@ -901,6 +995,8 @@ class CarPlayHostActivity : ComponentActivity() {
                         dashNav.back()
                     } else if (!menuOpen && technicalHomeVisible) {
                         technicalHomeVisible = false
+                    } else if (!menuOpen && classicHomeVisible) {
+                        classicHomeVisible = false
                     } else if (menuOpen) {
                         when {
                             safeAreaEditorActive -> closeSafeAreaEditor()
@@ -3842,13 +3938,24 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val homeVisible = !mainStreamActive || homeAlpha.targetValue != 0f || homeAlpha.isRunning
         LaunchedEffect(mainStreamActive) {
-            if (mainStreamActive) technicalHomeVisible = false
+            if (mainStreamActive) {
+                technicalHomeVisible = false
+                classicHomeVisible = false
+            }
         }
         val wireless = handshakeTimeline?.wireless ?: wirelessEnabled
         Box(Modifier.fillMaxSize()) {
             when {
                 safeAreaEditorActive -> SafeAreaEditorChrome()
                 menuOpen -> SettingsScreen()
+                // Início (the car screens' home) once there is car data; the old ambient home shows
+                // the connection stages and errors when Início's connection line is tapped.
+                homeVisible && !wireless && !technicalHomeVisible && !classicHomeVisible &&
+                    com.shilapi.xcertplay.ui.dash.home.HomeRoutes.hasCarData(dashEnv) ->
+                    com.shilapi.xcertplay.ui.dash.home.HomeRoutes.AmbientHome(
+                        dashEnv,
+                        Modifier.graphicsLayer { alpha = homeAlpha.value },
+                    )
                 homeVisible && !wireless && !technicalHomeVisible -> AmbientHomeScreen(
                     state = ambientHomeState(),
                     onOpenSettings = { openSettingsMenu() },
@@ -3871,6 +3978,14 @@ class CarPlayHostActivity : ComponentActivity() {
                     modifier = Modifier.graphicsLayer { alpha = homeAlpha.value },
                 )
                 debugLogsEnabled -> StreamingLogOverlay(screenLogs, Modifier.align(Alignment.BottomStart))
+            }
+            if (classicHomeVisible && !technicalHomeVisible && homeVisible && !menuOpen && !safeAreaEditorActive) {
+                FilledTonalButton(
+                    onClick = { classicHomeVisible = false },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).heightIn(min = 64.dp),
+                ) {
+                    Text(tr("ambient.action.back"))
+                }
             }
             if (technicalHomeVisible && homeVisible && !menuOpen && !safeAreaEditorActive) {
                 FilledTonalButton(
@@ -5476,6 +5591,9 @@ class CarPlayHostActivity : ComponentActivity() {
         const val EXTRA_DASH_PREVIEW = "dash_preview"
         const val EXTRA_DASH_OPEN = "dash_open"
         const val EXTRA_OBD_ECU_ID = "obd_ecu_id"
+        private const val DASH_PERMISSION_REQUEST = 4_701
+        /** How long Ajustes and Diagnóstico wait for the stick copy before going on without it. */
+        private const val STICK_COPY_WAIT_MILLIS = 15_000L
         private const val OBD_EXPORT_MAX_BYTES = 8L * 1024 * 1024
         private const val FORK_PREFS = "xcertplay_c3"
         private const val KEY_THEME = "theme"
