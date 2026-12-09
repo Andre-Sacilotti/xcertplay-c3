@@ -63,6 +63,20 @@ The connection screen stays out of the way: a clock while you wait, five plain-l
 - **Wheel speed to the iPhone** from OBD, so Maps and Waze keep moving in tunnels and garages.
 - **USB stick sync.** Plugging the stick in saves the log and the car data, and offers to install a new build found on it.
 - **Automatic night mode** at sunset, from the head unit's GPS.
+- **Car screens** (design "C · Ambiente"):
+  - **Início:** the clock, the range estimate, the last trip with its GPS trace and the pending item.
+  - **Trip summary.**
+  - **Histórico:** trips, consumption with ethanol × gasoline from the car's own tanks, and spending by month.
+  - **Diagnóstico:** codes with likely causes for the C3 1.4, the ECU self-tests, the freeze frame, clearing codes behind a checklist, the live engine view and the engine computer's identification.
+  - **Ajustes:** pairing the adapter, the GPS test, alert limits, the car and maintenance, updates from the stick, data and backup, and the time zone.
+  - **Abastecer:** the break-even calculator at the pump, "Abasteceu?" when the car stopped at a fuel station (an offline OpenStreetMap list), the keypad form and the verdict.
+  - **Alerts:** banners while moving, cards when parked, and a full screen for a critical alert while parked. Critical alerts are spoken again every 2 minutes.
+- **Strip beside CarPlay:** 200 px on the driver's side; CarPlay keeps 824 px through its safe area.
+  - Modes: Essencial, Economia (with the estimated gear), Viagem and Diagnóstico.
+  - A warning takes the strip over.
+  - Siri and *Marcar*, which saves the last readings to the stick.
+  - It can be turned off in *Tela e vídeo* to get full-screen CarPlay back.
+- **Trip tracks and place names**, daily backups of the car data, and the app's own time zone from GPS (the head unit is set to China time).
 
 **Tested without a car.** Device tests run on an Android 8.1 emulator against QEMU's `usb-net` device, which reproduces both head-unit failures above. With the old code, the tests fail with the same errors the car logged. See [Testing](#testing).
 
@@ -134,8 +148,7 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
 - [x] **Wheel speed to the iPhone** and **automatic night mode**
 - [x] **USB stick sync and update offer.** The head unit has no root, so the system installer still asks to confirm.
 - [ ] **Refine against real drives**: thresholds, the fuel model and the fan temperature, from the recordings.
-- [ ] **Car data strip beside CarPlay**: a narrow band that CarPlay leaves free, showing live engine data and alerts.
-- [ ] **Voice assistant for music.** Ask in natural language ("play that Coldplay song about yellow"). A language model understands the request, and the Spotify Web API plays it on the iPhone through Spotify Connect. Siri can't do this today.
+- [x] **Car screens and the strip beside CarPlay** (to confirm in the car: the iPhone honouring the strip's safe area, Siri from the strip, the gear estimate).
 - [ ] **Self-update from GitHub Releases**, so the USB stick is no longer needed.
 - [ ] **Suspect fuel alert ("gasolina batizada")**
   - After each refuel, compare the engine with its own history on the same fuel. The signals:
