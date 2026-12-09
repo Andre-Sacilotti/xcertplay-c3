@@ -484,5 +484,6 @@
   "car.charts.title": "Gráficos ao vivo",
   "car.charts.window": "últimos 10 min",
   "car.charts.logged": "Cada leitura também é gravada em CSV e vai para o pendrive em xcertplay-logs/obd/.",
-  "car.charts.empty": "Sem histórico ainda: os gráficos aparecem quando o OBD estiver conectado."
+  "car.charts.empty": "Sem histórico ainda: os gráficos aparecem quando o OBD estiver conectado.",
+  "car.odometer.saved": "Hodômetro salvo: {value} km"
 }

@@ -214,6 +214,7 @@ import com.shilapi.xcertplay.car.ObdVehicleDataEntry
 import com.shilapi.xcertplay.car.UsbStickSync
 import com.shilapi.xcertplay.obd.insight.AlertLevel
 import com.shilapi.xcertplay.ui.car.AlertCard
+import com.shilapi.xcertplay.ui.car.CarFormat
 import com.shilapi.xcertplay.ui.car.CarPanel
 import com.shilapi.xcertplay.ui.car.FuelSettings
 import com.shilapi.xcertplay.ui.car.MaintenanceSettings
@@ -3896,7 +3897,16 @@ class CarPlayHostActivity : ComponentActivity() {
                     )
                     SettingsCategory.MAINTENANCE -> MaintenanceSettings(
                         snapshot = insightsHost.snapshot,
-                        onSetOdometer = insightsHost::setOdometer,
+                        onSetOdometer = { km ->
+                            insightsHost.setOdometer(km)
+                            // Setting the odometer does not touch the stick; copy now if it is in.
+                            Toast.makeText(
+                                this@CarPlayHostActivity,
+                                tr("car.odometer.saved", "value" to CarFormat.number(km, 0)),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            stickSync.check(force = true)
+                        },
                         onDone = insightsHost::markMaintenanceDone,
                         onUpdateItem = insightsHost::updateMaintenanceItem,
                     )

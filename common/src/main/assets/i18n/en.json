@@ -486,5 +486,6 @@
   "car.charts.title": "Live charts",
   "car.charts.window": "last 10 min",
   "car.charts.logged": "Every reading is also recorded as CSV and copied to the stick in xcertplay-logs/obd/.",
-  "car.charts.empty": "No history yet: the charts appear once OBD is connected."
+  "car.charts.empty": "No history yet: the charts appear once OBD is connected.",
+  "car.odometer.saved": "Odometer saved: {value} km"
 }
