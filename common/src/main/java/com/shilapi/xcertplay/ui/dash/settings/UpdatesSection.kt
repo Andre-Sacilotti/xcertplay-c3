@@ -82,7 +82,7 @@ internal fun UpdatesContent(ui: UpdatesUi, callbacks: UpdatesCallbacks) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.offset(m.d(312), m.d(124)).width(m.d(660))) {
             Caps(tr("dash.settings.updates.kicker"))
-            Gap(6)
+            Gap(2)
             val offer = ui.offer
             if (offer == null) {
                 Serif(tr("dash.settings.updates.current", "version" to ui.installed), 38f, line = 1.12f)
@@ -120,7 +120,7 @@ internal fun UpdatesContent(ui: UpdatesUi, callbacks: UpdatesCallbacks) {
                     maxLines = 1,
                 )
             }
-            Gap(18)
+            Gap(14)
             if (offer.notes.isNotEmpty()) {
                 Caps(tr("dash.settings.updates.news"), size = 14f)
                 Gap(8)
@@ -129,8 +129,7 @@ internal fun UpdatesContent(ui: UpdatesUi, callbacks: UpdatesCallbacks) {
                 Caps(tr("dash.settings.updates.on_stick"), size = 14f)
                 Gap(8)
                 Column(Modifier.width(m.d(480))) {
-                    DetailRow(tr("dash.settings.updates.file"), offer.fileName)
-                    DetailRow(tr("dash.settings.updates.size"), CarFormat.number(offer.bytes / 1_048_576.0, 1) + " MB")
+                    DetailRow(tr("dash.settings.updates.file"), offer.fileName + " · " + CarFormat.number(offer.bytes / 1_048_576.0, 1) + " MB")
                     DetailRow(tr("dash.settings.updates.installed"), ui.installed)
                     Rule()
                 }
@@ -141,7 +140,7 @@ internal fun UpdatesContent(ui: UpdatesUi, callbacks: UpdatesCallbacks) {
             Row(horizontalArrangement = Arrangement.spacedBy(m.d(12))) {
                 Pill(
                     tr("dash.settings.updates.install"), callbacks.install, style = PillStyle.PRIMARY, icon = SettingsIcons.downloadBold,
-                    enabled = ui.parked, height = 72, fontSize = 22f, padding = 30, width = 240,
+                    enabled = ui.parked, height = 72, fontSize = 22f, padding = 30,
                 )
                 Pill(tr("dash.settings.updates.later"), callbacks.later, height = 72, fontSize = 22f, padding = 30)
             }

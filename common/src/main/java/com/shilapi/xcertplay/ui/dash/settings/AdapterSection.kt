@@ -469,9 +469,9 @@ internal fun AdapterContent(ui: AdapterUi, callbacks: AdapterCallbacks) {
 @Composable
 private fun StepHeading(step: Int, title: String, body: String) {
     Caps(tr("dash.settings.adapter.step", "step" to step), color = DashColors.Accent)
-    Gap(6)
+    Gap(2)
     Serif(title, 36f, line = 1.1f)
-    Gap(10)
+    Gap(8)
     Body(body, size = 17f)
 }
 

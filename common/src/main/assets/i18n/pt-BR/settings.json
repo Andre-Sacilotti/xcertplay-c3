@@ -184,7 +184,6 @@
   "dash.settings.updates.news": "Novidades",
   "dash.settings.updates.on_stick": "No pendrive",
   "dash.settings.updates.file": "Arquivo",
-  "dash.settings.updates.size": "Tamanho",
   "dash.settings.updates.installed": "Instalada agora",
   "dash.settings.updates.note": "Antes de instalar, o app faz backup no pendrive. O Android vai pedir para você confirmar.",
   "dash.settings.updates.install": "Instalar agora",

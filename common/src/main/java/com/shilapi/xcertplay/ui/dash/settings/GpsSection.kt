@@ -310,7 +310,7 @@ internal fun GpsContent(ui: GpsUi, callbacks: GpsCallbacks) {
             Gap(8)
             Body(body, size = 17f)
             if (ui.state == GpsState.RUNNING || ui.state == GpsState.DISABLED) {
-                Gap(16)
+                Gap(4)
                 SignalChart(ui.satellites)
             }
             Gap(16)
@@ -394,8 +394,8 @@ private const val FRESH_FIX_MILLIS = 10_000L
 private const val NO_ANTENNA_MILLIS = 120_000L
 
 /**
- * The 340 × 140 C/N0 chart of Ajustes 3: up to 8 bars, 28 px wide every 42 px, 2 px per dB on a
- * baseline at y 118, the dashed "bom a partir de 30 dB" line, the dB over each bar and the
+ * The 340 × 152 C/N0 chart of Ajustes 3: up to 8 bars, 28 px wide every 42 px, 2 px per dB on a
+ * baseline at y 130, the dashed "bom a partir de 30 dB" line, the dB over each bar and the
  * satellite under it; empty slots are 4 px stubs.
  */
 @Composable
@@ -403,11 +403,13 @@ private fun SignalChart(satellites: List<SatelliteBar>) {
     val m = LocalDashMetrics.current
     val bars = satellites.sortedWith(compareByDescending<SatelliteBar> { it.used }.thenByDescending { it.cn0 }).take(SLOTS)
     val goodY = BASELINE - GOOD_DB * PX_PER_DB
-    Box(Modifier.size(m.d(340), m.d(140))) {
+    // The legend hugs the 30 dB line as in the mockup, unless bars under it would cross it: then it goes to the top.
+    val crowded = bars.drop(4).any { it.cn0 >= 22f }
+    Box(Modifier.size(m.d(340), m.d(152))) {
         Canvas(Modifier.fillMaxSize()) {
             val k = m.k * density
             drawLine(
-                DashColors.Rule, Offset(0f, goodY * k), Offset(size.width, goodY * k), strokeWidth = 1f * density,
+                DashColors.ButtonRing, Offset(0f, goodY * k), Offset(size.width, goodY * k), strokeWidth = 1f * density,
                 pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3f * k, 4f * k)),
             )
             for (slot in 0 until SLOTS) {
@@ -428,7 +430,7 @@ private fun SignalChart(satellites: List<SatelliteBar>) {
         BasicText(
             tr("dash.settings.gps.chart.good"),
             style = DashText.body(14f, DashColors.Muted, line = 1.2f, align = TextAlign.End),
-            modifier = Modifier.fillMaxWidth().offset(y = m.d(goodY - 20)),
+            modifier = Modifier.fillMaxWidth().offset(y = m.d(if (crowded) 0f else goodY - 20)),
         )
         bars.forEachIndexed { slot, bar ->
             val top = BASELINE - bar.cn0.coerceIn(1f, MAX_DB) * PX_PER_DB
@@ -436,7 +438,7 @@ private fun SignalChart(satellites: List<SatelliteBar>) {
             BasicText(
                 CarFormat.number(bar.cn0.toDouble(), 0),
                 style = DashText.body(13f, DashColors.Ink, line = 1.2f, align = TextAlign.Center),
-                modifier = Modifier.offset(m.d(x), m.d(top - 20)).width(m.d(42)),
+                modifier = Modifier.offset(m.d(x), m.d(top - 18)).width(m.d(42)),
             )
             BasicText(
                 bar.label,
@@ -448,7 +450,7 @@ private fun SignalChart(satellites: List<SatelliteBar>) {
 }
 
 private const val SLOTS = 8
-private const val BASELINE = 118f
+private const val BASELINE = 130f
 private const val PX_PER_DB = 2f
 private const val GOOD_DB = 30f
 private const val MAX_DB = 50f
