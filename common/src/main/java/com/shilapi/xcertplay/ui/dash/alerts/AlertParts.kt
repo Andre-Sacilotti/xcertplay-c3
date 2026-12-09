@@ -33,17 +33,25 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.LastBaseline
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.shilapi.xcertplay.obd.insight.AlertLevel
 import com.shilapi.xcertplay.ui.dash.DashColors
+import com.shilapi.xcertplay.ui.dash.DashFonts
 import com.shilapi.xcertplay.ui.dash.DashMetrics
 import com.shilapi.xcertplay.ui.dash.DashText
 import com.shilapi.xcertplay.ui.dash.LocalDashMetrics
 import com.shilapi.xcertplay.ui.dash.lucide
+import kotlin.math.roundToInt
 
 /*
  * Pieces the alert and refuel surfaces share. Candidates for the kit: [OverlayLayer] (metrics
@@ -183,9 +191,17 @@ internal fun ThresholdChart(
         band?.let { b ->
             drawRect(bandColor, topLeft = Offset(0f, y(b.endInclusive)), size = Size(size.width, y(b.start) - y(b.endInclusive)))
         }
-        val dash = PathEffect.dashPathEffect(floatArrayOf(4f * m.k * density, 5f * m.k * density))
+        // Dashed 4/5 by hand: Android 8's hardware canvas draws a line with a dash PathEffect
+        // solid and grey.
+        val on = 4f * m.k * density
+        val period = on + 5f * m.k * density
         for ((value, c) in references) {
-            drawLine(c.copy(alpha = 0.7f), Offset(0f, y(value)), Offset(size.width, y(value)), strokeWidth = 1f * m.k * density, pathEffect = dash)
+            val ry = y(value)
+            var x0 = 0f
+            while (x0 < size.width) {
+                drawRect(c.copy(alpha = 0.7f), Offset(x0, ry - 0.5f * m.k * density), Size(minOf(on, size.width - x0), 1f * m.k * density))
+                x0 += period
+            }
         }
         val path = Path()
         var open = false
@@ -243,4 +259,49 @@ internal fun At(x: Int, y: Int, modifier: Modifier = Modifier, content: @Composa
 internal fun Square(px: Int) {
     val m = LocalDashMetrics.current
     Box(Modifier.size(m.d(px)))
+}
+
+/**
+ * Compose gives a text whose line height is below the font's own (1.233 em for Fraunces, 1.21 for
+ * Inter) its full font height anyway: it pads the first line's top and the last line's bottom back
+ * to the font's ascent and descent. CSS does not, so a Fraunces number at line-height 1 sat 0.12 em
+ * lower than in the mockups. This trims that padding, making the box the CSS line box; the glyphs
+ * still draw whole (nothing clips them). The baselines stay where Compose put them; the box moves
+ * to where CSS would have its top and bottom.
+ */
+internal fun Modifier.cssBox(style: TextStyle): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val first = placeable[FirstBaseline]
+    val last = placeable[LastBaseline]
+    val fontPx = style.fontSize.toPx()
+    val linePx = when {
+        style.lineHeight.isEm -> style.lineHeight.value * fontPx
+        style.lineHeight.isSp -> style.lineHeight.toPx()
+        else -> Float.NaN
+    }
+    // The font's ascent and descent (hhea), in em.
+    val inter = style.fontFamily == DashFonts.Inter
+    val ascent = (if (inter) 1984f / 2048f else 1956f / 2000f) * fontPx
+    val descent = (if (inter) 494f / 2048f else 510f / 2000f) * fontPx
+    if (first == AlignmentLine.Unspecified || last == AlignmentLine.Unspecified || linePx.isNaN() || linePx >= ascent + descent) {
+        return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+    // CSS puts the baseline half the leading below the line top: line/2 + (ascent - descent)/2.
+    val aboveBaseline = linePx / 2f + (ascent - descent) / 2f
+    val top = (first - aboveBaseline).roundToInt().coerceIn(0, placeable.height)
+    val bottom = (last + linePx - aboveBaseline).roundToInt().coerceIn(top, placeable.height)
+    layout(placeable.width, bottom - top) { placeable.place(0, -top) }
+}
+
+/** [BasicText] whose box is the CSS line box; see [cssBox]. */
+@Composable
+internal fun CssText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
+) {
+    BasicText(text, modifier.cssBox(style), style = style, maxLines = maxLines, overflow = overflow, softWrap = softWrap)
 }

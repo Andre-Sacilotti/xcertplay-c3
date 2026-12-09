@@ -97,7 +97,7 @@ object RefuelPreviews : DashPreviewGroup {
         val s = RefuelSamples
         when (name) {
             "refuel.calculator", "refuel.calculator.keypad" -> OverCarPlay(labelBottomEnd = true) {
-                val state = remember {
+                val state = remember(name) {
                     CalculatorState(6.29, 4.19).also { if (name.endsWith("keypad")) it.focus(PriceField.ETANOL) }
                 }
                 CalculatorCard(state, s.measured, s.STATION, tyres = tr("dash.refuel.calc.tyres_days", "days" to 34), onTyresDone = {}, onClose = {})
@@ -141,18 +141,18 @@ private fun ChipPreview() {
         // Stand-in for the strip group's chip, only so the preview reads like the mockup.
         Box(Modifier.width(m.d(200)).fillMaxHeight().background(DashColors.Ground))
         VerticalRule(Modifier.offset(m.d(199)).fillMaxHeight())
-        val shape = RoundedCornerShape(m.d(14))
+        val shape = RoundedCornerShape(m.d(16))
         Row(
             Modifier
                 .offset(m.d(18), m.d(428))
                 .size(m.d(164), m.d(64))
                 .background(DashColors.Raised, shape)
-                .border(1.5.dp, DashColors.Accent, shape)
-                .padding(horizontal = m.d(12)),
+                .border(1.dp, DashColors.Accent, shape)
+                .padding(start = m.d(12), end = m.d(10)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DashIcon(AlertIcons.fuel, DashColors.Accent, px = 22)
-            HGap(10)
+            HGap(8)
             Column {
                 BasicText("Abastecimento", style = DashText.body(15f, DashColors.Ink, FontWeight.SemiBold, line = 1.25f), maxLines = 1)
                 BasicText("quando parar", style = DashText.body(15f, DashColors.Muted, line = 1.25f), maxLines = 1)

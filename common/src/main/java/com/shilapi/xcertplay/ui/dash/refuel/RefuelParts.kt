@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -29,6 +30,7 @@ import com.shilapi.xcertplay.ui.dash.DashIcon
 import com.shilapi.xcertplay.ui.dash.DashText
 import com.shilapi.xcertplay.ui.dash.HGap
 import com.shilapi.xcertplay.ui.dash.LocalDashMetrics
+import com.shilapi.xcertplay.ui.dash.alerts.CssText
 import com.shilapi.xcertplay.ui.dash.lucide
 import com.shilapi.xcertplay.ui.i18n.tr
 
@@ -74,7 +76,7 @@ internal fun BigKeypad(
                         if (key == KEY_BACK) {
                             DashIcon(RefuelIcons.backspace, DashColors.Ink, px = 32)
                         } else {
-                            BasicText(key, style = DashText.serif(40f, line = 1f))
+                            CssText(key, style = DashText.serif(40f, line = 1f))
                         }
                     }
                 }
@@ -103,7 +105,7 @@ internal fun ChoicePill(
             .size(m.d(widthPx), m.d(72))
             .clip(shape)
             .background(if (selected) DashColors.Raised else Color.Transparent, shape)
-            .border(if (selected) 2.dp else 1.5.dp, if (selected) DashColors.Accent else DashColors.Ring, shape)
+            .border(if (selected) 2.dp else 1.dp, if (selected) DashColors.Accent else DashColors.Ring, shape)
             .clickable(role = Role.RadioButton, onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -118,7 +120,9 @@ internal fun ChoicePill(
 
 /**
  * A number field of the form and the calculator: a label above a rounded box with the value in
- * Fraunces; a 2 px lavender ring and a caret when focused; [suffix] ("calc.") after it.
+ * Fraunces; a 2 px lavender ring and a caret when focused; [suffix] ("calc.") after it. The
+ * mockups' 1.5 px rings are 1 dp here: Chrome draws a 1.5 px border one device pixel wide at
+ * density 1, Compose two.
  */
 @Composable
 internal fun NumberField(
@@ -148,7 +152,7 @@ internal fun NumberField(
                 .size(m.d(widthPx), m.d(heightPx))
                 .clip(shape)
                 .background(background, shape)
-                .border(if (focused) 2.dp else 1.5.dp, if (focused) DashColors.Accent else DashColors.Ring, shape)
+                .border(if (focused) 2.dp else 1.dp, if (focused) DashColors.Accent else DashColors.Ring, shape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = label }
                 .padding(horizontal = m.d(paddingPx)),
@@ -158,7 +162,7 @@ internal fun NumberField(
                 BasicText(prefix, style = DashText.body(18f, DashColors.Muted, line = 1.2f), maxLines = 1)
                 HGap(8)
             }
-            BasicText(
+            CssText(
                 value,
                 style = DashText.serif(valueSize, valueColor, line = 1.1f),
                 maxLines = 1,
@@ -174,5 +178,30 @@ internal fun NumberField(
                 BasicText(suffix, style = DashText.body(14f, DashColors.Muted, line = 1.2f), maxLines = 1)
             }
         }
+    }
+}
+
+/**
+ * An outlined pill with the mockups' tighter 20 px side padding (the kit's [PillButton] pads 32),
+ * for "Calibrei" beside the tyre reminder.
+ */
+@Composable
+internal fun SlimPill(text: String, icon: ImageVector?, onClick: () -> Unit, heightPx: Int = 64, fontSize: Float = 18f) {
+    val m = LocalDashMetrics.current
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier
+            .height(m.d(heightPx))
+            .clip(shape)
+            .border(1.dp, DashColors.ButtonRing, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = m.d(20)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            DashIcon(icon, DashColors.Ink, px = 24)
+            HGap(12)
+        }
+        BasicText(text, style = DashText.body(fontSize, DashColors.Ink, FontWeight.SemiBold, line = 1.2f), maxLines = 1)
     }
 }

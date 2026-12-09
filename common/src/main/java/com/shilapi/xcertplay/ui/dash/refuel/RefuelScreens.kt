@@ -35,6 +35,7 @@ import com.shilapi.xcertplay.ui.dash.RoundIconButton
 import com.shilapi.xcertplay.ui.dash.Rule
 import com.shilapi.xcertplay.ui.dash.alerts.AlertIcons
 import com.shilapi.xcertplay.ui.dash.alerts.At
+import com.shilapi.xcertplay.ui.dash.alerts.CssText
 import com.shilapi.xcertplay.ui.dash.alerts.StripedPanel
 import com.shilapi.xcertplay.ui.dash.alerts.ValueWithUnit
 import com.shilapi.xcertplay.ui.dash.alerts.swallowTouches
@@ -70,7 +71,7 @@ internal fun CalculatorCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DashIcon(AlertIcons.fuel, DashColors.Muted, px = 20)
                     HGap(10)
-                    BasicText(
+                    CssText(
                         tr("dash.refuel.calc.kicker", "place" to (station?.takeIf { it.isNotBlank() } ?: tr("dash.refuel.calc.pump"))).uppercase(ptBR),
                         style = DashText.kicker(15f),
                         maxLines = 1,
@@ -80,11 +81,11 @@ internal fun CalculatorCard(
                 }
                 Gap(12)
                 if (view.breakEven != null) {
-                    BasicText(tr("dash.refuel.calc.title"), style = DashText.serif(30f, line = 1.2f), maxLines = 1)
+                    CssText(tr("dash.refuel.calc.title"), style = DashText.serif(30f, line = 1.2f), maxLines = 1)
                     Gap(4)
-                    BasicText(view.breakEven, style = DashText.serif(72f, line = 1f), maxLines = 1)
+                    CssText(view.breakEven, style = DashText.serif(72f, line = 1f), maxLines = 1)
                 } else {
-                    BasicText(tr("dash.refuel.calc.ask"), style = DashText.serif(30f, line = 1.2f), maxLines = 2)
+                    CssText(tr("dash.refuel.calc.ask"), style = DashText.serif(30f, line = 1.2f), maxLines = 2)
                 }
                 Gap(6)
                 BasicText(view.ratioLine, style = DashText.body(15f, DashColors.Muted, line = 1.4f), maxLines = 2)
@@ -119,7 +120,7 @@ internal fun CalculatorCard(
                     Row(Modifier.fillMaxWidth().padding(top = m.d(14)), verticalAlignment = Alignment.CenterVertically) {
                         BasicText(tyres, style = DashText.body(17f, DashColors.Muted, line = 1.3f), maxLines = 2, modifier = Modifier.weight(1f))
                         HGap(16)
-                        PillButton(tr("dash.refuel.calc.tyres_done"), onTyresDone, icon = RefuelIcons.check, height = 64, fontSize = 18f)
+                        SlimPill(tr("dash.refuel.calc.tyres_done"), RefuelIcons.check, onTyresDone)
                     }
                 }
             }
@@ -169,7 +170,7 @@ internal fun AskedCard(question: RefuelQuestion, onYes: () -> Unit, onNo: () -> 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DashIcon(AlertIcons.fuel, DashColors.Accent, px = 20)
                 HGap(10)
-                BasicText(tr("dash.refuel.asked.kicker").uppercase(ptBR), style = DashText.kicker(15f, DashColors.Accent), maxLines = 1)
+                CssText(tr("dash.refuel.asked.kicker").uppercase(ptBR), style = DashText.kicker(15f, DashColors.Accent), maxLines = 1)
             }
             Gap(14)
             val title = when {
@@ -177,7 +178,7 @@ internal fun AskedCard(question: RefuelQuestion, onYes: () -> Unit, onNo: () -> 
                 question.station.isBlank() -> tr("dash.refuel.asked.title_unnamed")
                 else -> tr("dash.refuel.asked.title", "station" to question.station)
             }
-            BasicText(title, style = DashText.serif(40f, line = 1.12f), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            CssText(title, style = DashText.serif(40f, line = 1.12f), maxLines = 3, overflow = TextOverflow.Ellipsis)
             val body = when {
                 question.minutes != null && question.stoppedAtMillis != null -> tr(
                     "dash.refuel.asked.body",
@@ -213,7 +214,7 @@ internal fun RefuelFormScreen(state: RefuelFormState, onChange: () -> Unit, onCa
     Box(Modifier.fillMaxSize()) {
         At(40, 28) {
             val station = state.station?.takeIf { it.isNotBlank() }
-            BasicText(
+            CssText(
                 (if (station != null) tr("dash.refuel.form.kicker_station", "station" to station) else tr("dash.refuel.form.kicker")).uppercase(ptBR),
                 style = DashText.kicker(15f),
                 maxLines = 1,
@@ -266,7 +267,8 @@ internal fun RefuelFormScreen(state: RefuelFormState, onChange: () -> Unit, onCa
         At(40, 396) {
             BasicText(tr("dash.refuel.form.note"), style = DashText.body(16f, DashColors.Muted, line = 1.35f), modifier = Modifier.width(m.d(480)))
         }
-        At(40, 440) {
+        // The mockup's Cancelar pads 20 px, the kit's ghost pill 12: start 8 px in.
+        At(48, 440) {
             PillButton(tr("dash.refuel.form.cancel"), onCancel, style = PillStyle.GHOST, height = 64, fontSize = 20f)
         }
         At(548, 28) {
@@ -290,16 +292,16 @@ internal fun SavedScreen(model: SavedModel, onDone: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DashIcon(RefuelIcons.checkBold, DashColors.Ok, px = 22)
                 HGap(10)
-                BasicText(model.kicker.uppercase(ptBR), style = DashText.kicker(16f, DashColors.Ok), maxLines = 1)
+                CssText(model.kicker.uppercase(ptBR), style = DashText.kicker(16f, DashColors.Ok), maxLines = 1)
             }
         }
         At(72, 66) {
-            BasicText(model.headline, style = DashText.serif(52f, line = 1.1f), maxLines = 1)
+            CssText(model.headline, style = DashText.serif(52f, line = 1.1f), maxLines = 1)
         }
         SavedCard(72) {
             when (val tank = model.tank) {
                 is TankCardModel.Measured -> {
-                    BasicText(tank.kicker.uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
+                    CssText(tank.kicker.uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
                     Gap(12)
                     ValueWithUnit(tank.kmPerLiter, tr("dash.refuel.saved.km_per_liter"), valueSize = 64f, unitSize = 22f, unitSerif = false, unitGap = 8)
                     Gap(12)
@@ -310,27 +312,27 @@ internal fun SavedScreen(model: SavedModel, onDone: () -> Unit) {
                     }
                 }
                 is TankCardModel.Message -> {
-                    BasicText(tank.kicker.uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
+                    CssText(tank.kicker.uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
                     Gap(12)
-                    BasicText(tank.title, style = DashText.serif(40f, line = 1.1f), maxLines = 2)
+                    CssText(tank.title, style = DashText.serif(40f, line = 1.1f), maxLines = 2)
                     Gap(10)
                     BasicText(tank.body, style = DashText.body(17f, line = 1.35f), maxLines = 4)
                 }
             }
         }
         SavedCard(532) {
-            BasicText(tr("dash.refuel.saved.verdict_kicker").uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
+            CssText(tr("dash.refuel.saved.verdict_kicker").uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
             Gap(12)
             when (val verdict = model.verdict) {
                 is VerdictModel.Verdict -> {
-                    BasicText(verdict.title, style = DashText.serif(if (verdict.title.length <= 18) 40f else 34f, line = 1.1f), maxLines = 1)
+                    CssText(verdict.title, style = DashText.serif(if (verdict.title.length <= 18) 40f else 34f, line = 1.1f), maxLines = 1)
                     Gap(10)
                     BasicText(verdict.body, style = DashText.body(17f, line = 1.35f), maxLines = 3)
                     Gap(14)
                     CostBars(verdict)
                 }
                 is VerdictModel.Message -> {
-                    BasicText(verdict.title, style = DashText.serif(40f, line = 1.1f), maxLines = 2)
+                    CssText(verdict.title, style = DashText.serif(40f, line = 1.1f), maxLines = 2)
                     Gap(10)
                     BasicText(verdict.body, style = DashText.body(17f, line = 1.35f), maxLines = 4)
                 }
@@ -361,16 +363,18 @@ private fun SavedCard(x: Int, content: @Composable () -> Unit) {
             .size(m.d(420), m.d(270))
             .background(DashColors.Panel, shape)
             .border(1.dp, DashColors.Ring, shape)
-            .padding(start = m.d(28), top = m.d(26), end = m.d(28)),
+            .padding(start = m.d(29), top = m.d(27), end = m.d(29)), // 28 / 26 inside the 1 px ring
     ) { content() }
 }
 
-/** Etanol and gasolina per 100 km: the dearer one 138 px long, in the series colours. */
+/** Etanol and gasolina per 100 km: the dearer one 138 px long (126 when estimated), in the series colours. */
 @Composable
 private fun CostBars(verdict: VerdictModel.Verdict) {
     val m = LocalDashMetrics.current
     val longest = maxOf(verdict.etanolCost, verdict.gasolinaCost)
     val tilde = if (verdict.estimated) "~" else ""
+    // "~" widens the cost by a character; shorten the bars so "/100 km" still fits the card.
+    val barPx = if (verdict.estimated) 126 else 138
     Column(verticalArrangement = Arrangement.spacedBy(m.d(8))) {
         for ((label, cost, color) in listOf(
             Triple(tr("dash.refuel.fuel.etanol"), verdict.etanolCost, DashColors.Ethanol),
@@ -381,7 +385,7 @@ private fun CostBars(verdict: VerdictModel.Verdict) {
                 HGap(10)
                 Box(
                     Modifier
-                        .width(m.d((138 * cost / longest).toFloat()))
+                        .width(m.d((barPx * cost / longest).toFloat()))
                         .height(m.d(10))
                         .background(color, RoundedCornerShape(topEnd = m.d(4), bottomEnd = m.d(4))),
                 )

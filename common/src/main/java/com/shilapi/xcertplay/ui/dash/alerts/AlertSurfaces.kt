@@ -69,7 +69,7 @@ internal fun AlertBanner(view: AlertView, onClose: () -> Unit, modifier: Modifie
             DashIcon(AlertIcons.of(view.level), color, px = 32)
             HGap(18)
             Column(Modifier.weight(1f)) {
-                BasicText(view.bannerKicker.uppercase(ptBR), style = DashText.kicker(14f, color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                CssText(view.bannerKicker.uppercase(ptBR), style = DashText.kicker(14f, color), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Gap(4)
                 BasicText(
                     view.sentence,
@@ -84,7 +84,7 @@ internal fun AlertBanner(view: AlertView, onClose: () -> Unit, modifier: Modifie
             }
             view.number?.let {
                 HGap(18)
-                BasicText(it, style = DashText.serif(46f, line = 1f), maxLines = 1)
+                CssText(it, style = DashText.serif(46f, line = 1f), maxLines = 1)
             }
             HGap(18)
             RoundIconButton(
@@ -119,10 +119,10 @@ internal fun AlertCard(view: AlertView, onGotIt: () -> Unit, onLink: (AlertLink)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DashIcon(view.cardIcon, color, px = 22)
                 HGap(10)
-                BasicText(view.cardKicker.uppercase(ptBR), style = DashText.kicker(15f, color), maxLines = 1)
+                CssText(view.cardKicker.uppercase(ptBR), style = DashText.kicker(15f, color), maxLines = 1)
             }
             Gap(10)
-            BasicText(view.title, style = DashText.serif(36f, line = 1.15f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            CssText(view.title, style = DashText.serif(36f, line = 1.15f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (view.value != null || view.valueNote != null) {
                 Gap(14)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -139,7 +139,8 @@ internal fun AlertCard(view: AlertView, onGotIt: () -> Unit, onLink: (AlertLink)
                     chart.values, chart.color, Modifier.width(m.d(530)).height(m.d(56)),
                     band = chart.band, references = chart.references.takeIf { chart.band == null }.orEmpty(),
                 )
-                Row(Modifier.width(m.d(534)).padding(top = m.d(2)), horizontalArrangement = Arrangement.SpaceBetween) {
+                // 2 px plus the 4 px descender gap under the mockup's inline SVG.
+                Row(Modifier.width(m.d(534)).padding(top = m.d(6)), horizontalArrangement = Arrangement.SpaceBetween) {
                     BasicText(chart.caption, style = DashText.body(15f, DashColors.Muted, line = 1.35f), maxLines = 1)
                     BasicText(tr("dash.alerts.now"), style = DashText.body(15f, DashColors.Muted, line = 1.35f), maxLines = 1)
                 }
@@ -182,7 +183,7 @@ internal fun ValueWithUnit(
 ) {
     val m = LocalDashMetrics.current
     Row {
-        BasicText(
+        CssText(
             value,
             style = DashText.serif(valueSize, line = line).let { if (tracking != 0f) it.copy(letterSpacing = tracking.em) else it },
             maxLines = 1,
@@ -190,7 +191,7 @@ internal fun ValueWithUnit(
         )
         if (unit != null) {
             Box(Modifier.width(m.d(unitGap)))
-            BasicText(
+            CssText(
                 unit,
                 style = if (unitSerif) DashText.serif(unitSize, DashColors.Muted, line = line) else DashText.body(unitSize, DashColors.Muted, line = 1.2f),
                 maxLines = 1,
@@ -213,7 +214,7 @@ internal fun CriticalScreen(view: AlertView, onGotIt: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DashIcon(AlertIcons.critical, coral, px = 24)
                 HGap(10)
-                BasicText(view.cardKicker.uppercase(ptBR), style = DashText.kicker(16f, coral), maxLines = 1)
+                CssText(view.cardKicker.uppercase(ptBR), style = DashText.kicker(16f, coral), maxLines = 1)
             }
         }
         Column(Modifier.offset(m.d(72), m.d(86)).width(m.d(500))) {
@@ -221,7 +222,7 @@ internal fun CriticalScreen(view: AlertView, onGotIt: () -> Unit) {
                 ValueWithUnit(view.value, view.unit, valueSize = 150f, unitSize = 56f, unitSerif = true, unitGap = 8, line = 0.95f, tracking = -0.02f)
                 Gap(10)
             }
-            BasicText(view.title, style = DashText.serif(40f, line = 1.12f), maxLines = 3)
+            CssText(view.title, style = DashText.serif(40f, line = 1.12f), maxLines = 3)
             view.holdRule?.let {
                 Gap(10)
                 BasicText(it, style = DashText.body(18f, DashColors.Muted, line = 1.35f), maxLines = 2)
@@ -229,7 +230,8 @@ internal fun CriticalScreen(view: AlertView, onGotIt: () -> Unit) {
             view.chart?.let { chart ->
                 Gap(34)
                 ThresholdChart(chart.values, chart.color, Modifier.width(m.d(480)).height(m.d(80)), band = null, references = chart.references)
-                Row(Modifier.width(m.d(480)).padding(top = m.d(4)), horizontalArrangement = Arrangement.SpaceBetween) {
+                // 4 px plus the 4 px descender gap under the mockup's inline SVG.
+                Row(Modifier.width(m.d(480)).padding(top = m.d(8)), horizontalArrangement = Arrangement.SpaceBetween) {
                     BasicText(chart.caption, style = DashText.body(15f, DashColors.Muted, line = 1.35f), maxLines = 1)
                     BasicText(tr("dash.alerts.now"), style = DashText.body(15f, DashColors.Muted, line = 1.35f), maxLines = 1)
                 }
@@ -237,12 +239,12 @@ internal fun CriticalScreen(view: AlertView, onGotIt: () -> Unit) {
         }
         VerticalRule(Modifier.offset(m.d(616), m.d(96)).height(m.d(400)))
         Column(Modifier.offset(m.d(648), m.d(96)).width(m.d(328))) {
-            BasicText(tr("dash.alerts.what_to_do").uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
+            CssText(tr("dash.alerts.what_to_do").uppercase(ptBR), style = DashText.kicker(15f), maxLines = 1)
             Gap(12)
             view.steps.take(3).forEachIndexed { index, step ->
                 Box(Modifier.fillMaxWidth().height(1.dp).background(DashColors.Rule))
                 Row(Modifier.fillMaxWidth().padding(vertical = m.d(12))) {
-                    BasicText("${index + 1}", style = DashText.serif(26f, coral, line = 1.1f), modifier = Modifier.width(m.d(22)))
+                    CssText("${index + 1}", style = DashText.serif(26f, coral, line = 1.1f), modifier = Modifier.width(m.d(22)))
                     HGap(16)
                     BasicText(step, style = DashText.body(19f, DashColors.Ink, line = 1.35f))
                 }
