@@ -764,6 +764,7 @@ class CarPlayHostActivity : ComponentActivity() {
         initializeSessionLog()
         I18n.init(this)
         themeChoice = ThemeChoice.entries.firstOrNull { it.key == forkPrefs.getString(KEY_THEME, null) } ?: ThemeChoice.AUTO
+        AppTimeZone.note?.let { appendLog("time zone: $it") }
         darkMode = computeDarkMode(resources.configuration, log = true)
         prepareEdgeToEdgeWindow()
         advancedAudioChannelMappingSupported =
@@ -788,6 +789,7 @@ class CarPlayHostActivity : ComponentActivity() {
             writeLog = { stream -> writeLogExport(stream, obdBudget = 0L) },
             recordings = { ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this)) },
             report = { CarReport.file(this) },
+            backup = { listOf(java.io.File(filesDir, CarInsightsHost.STATE_FILE)) },
             onCopied = { ok, text ->
                 Toast.makeText(
                     this,
@@ -3516,6 +3518,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     .putFloat(KEY_SUN_LATITUDE, fix.latitude.toFloat())
                     .putFloat(KEY_SUN_LONGITUDE, fix.longitude.toFloat())
                     .apply()
+                refreshAppTimeZone()
                 return Triple(fix.latitude, fix.longitude, fix.provider ?: "fix")
             }
         }
@@ -3527,6 +3530,15 @@ class CarPlayHostActivity : ComponentActivity() {
             )
         }
         return Triple(DEFAULT_SUN_LATITUDE, DEFAULT_SUN_LONGITUDE, "default")
+    }
+
+    /** Re-applies the app time zone after a new GPS fix; logs only when the choice changes. */
+    private fun refreshAppTimeZone() {
+        val before = java.util.TimeZone.getDefault().id
+        AppTimeZone.apply(this)
+        if (java.util.TimeZone.getDefault().id != before) {
+            appendLog("time zone: ${AppTimeZone.note ?: "back to the system zone ${AppTimeZone.systemZone.id}"}")
+        }
     }
 
     private enum class ThemeChoice(val key: String) { AUTO("auto"), LIGHT("light"), DARK("dark"), SYSTEM("system") }

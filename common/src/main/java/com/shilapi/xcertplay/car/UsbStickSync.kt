@@ -39,6 +39,8 @@ class UsbStickSync(
     private val recordings: () -> List<File>,
     /** The readable car report (`carro.txt`), saved when a survey finishes; null before one ran. */
     private val report: () -> File? = { null },
+    /** Car data copied to `backup/` on the stick at each sync, replacing the previous copy. */
+    private val backup: () -> List<File> = { emptyList() },
     /** On the main thread after each copy: true when it worked, with a short description. */
     private val onCopied: (ok: Boolean, text: String) -> Unit = { _, _ -> },
 ) {
@@ -157,6 +159,7 @@ class UsbStickSync(
             val logDoc = createFile(folder, "text/plain", "xcertplay-$stamp.txt")
             open(logDoc).use { writeLog(it) }
             val reportCopied = copyReport(tree, folder)
+            val backedUp = copyBackup(tree, folder)
             val obdFolder = childDirectory(tree, folder, "obd")
             val existing = children(tree, obdFolder).associateBy { it.name }
             var copied = 0
@@ -170,7 +173,8 @@ class UsbStickSync(
                 copied++
             }
             pruneLogs(tree, folder)
-            "xcertplay-$stamp.txt" + (if (reportCopied) " + carro.txt" else "") + " + $copied OBD"
+            "xcertplay-$stamp.txt" + (if (reportCopied) " + carro.txt" else "") + " + $copied OBD" +
+                if (backedUp > 0) " + backup" else ""
         }
         val text = result.fold(
             onSuccess = { "ok $stamp: $it" },
@@ -185,6 +189,23 @@ class UsbStickSync(
             busy = false
             onCopied(result.isSuccess, text)
         }
+    }
+
+    /**
+     * Copies the car data (trips, refuels, maintenance) to `backup/` on the stick, replacing the
+     * previous copy, so the history survives a reinstall or a head unit reset.
+     */
+    private fun copyBackup(tree: Uri, folder: Uri): Int {
+        val files = backup().filter { it.isFile }
+        if (files.isEmpty()) return 0
+        val backupFolder = childDirectory(tree, folder, BACKUP_FOLDER)
+        val existing = children(tree, backupFolder).associateBy { it.name }
+        for (file in files) {
+            existing[file.name]?.let { delete(it.uri) }
+            val doc = createFile(backupFolder, "text/plain", file.name)
+            open(doc).use { out -> file.inputStream().use { it.copyTo(out) } }
+        }
+        return files.size
     }
 
     /** Overwrites `carro.txt` with the newest one, so the stick always has a single report. */
@@ -317,6 +338,7 @@ class UsbStickSync(
     private companion object {
         const val PREFS = "usb_stick"
         const val NAME = "carro.txt"
+        const val BACKUP_FOLDER = "backup"
         const val KEY_TREE = "tree"
         const val KEY_STATUS = "status"
         const val KEY_LAST_SYNC = "last_sync"

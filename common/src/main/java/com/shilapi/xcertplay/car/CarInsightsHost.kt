@@ -68,10 +68,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         insights.listener = ::onEvent
         worker.execute {
             val now = System.currentTimeMillis()
-            if (file.exists()) {
-                runCatching { insights.restore(file.readText(), now) }
-                    .onFailure { log("insight: restore failed: $it") }
-            }
+            restoreState(now)
             if (insights.migrateLegacyCoolantThresholds()) {
                 log("insight: coolant thresholds updated to the measured fan: warn 110, critical 115, fan 107 °C")
                 save()
@@ -167,6 +164,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
     private var lastInsightTickMillis = 0L
 
     private fun save() {
+        if (saveBlocked) return
         dirty = false
         lastSaveMillis = System.currentTimeMillis()
         runCatching {
@@ -176,7 +174,77 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
                 file.delete()
                 temp.renameTo(file)
             }
+            backupDaily()
         }.onFailure { log("insight: save failed: $it") }
+    }
+
+    /** Set when the state file exists but no copy of it could be read: saving would erase the history. */
+    @Volatile private var saveBlocked = false
+
+    /**
+     * Loads the saved state; when it cannot be read, keeps it aside and falls back to the newest
+     * daily backup, so an update with a bug in the reader never wipes the trips and refuels.
+     */
+    private fun restoreState(now: Long) {
+        if (!file.exists()) return
+        val main = runCatching { file.readText() }.getOrNull()
+        val first = main?.let { text -> runCatching { insights.restore(text, now) } }
+        if (first?.getOrNull() == 0) return
+        log(
+            if (first?.isSuccess == true) "insight: restore skipped ${first.getOrNull()} unreadable line(s)"
+            else "insight: restore failed: ${first?.exceptionOrNull()}",
+        )
+        val kept = File(appContext.filesDir, "car-insights.unreadable-${System.currentTimeMillis()}.txt")
+        runCatching { file.copyTo(kept, overwrite = true) }
+            .onSuccess { log("insight: kept the original state as ${kept.name}") }
+        // Load whichever readable copy holds the most history: the partial main file or a backup.
+        var best: Pair<String, Int>? = if (first?.isSuccess == true && main != null) main to historySize(now) else null
+        var bestName = STATE_FILE
+        for (backup in backups()) {
+            val text = runCatching { backup.readText() }.getOrNull() ?: continue
+            if (runCatching { insights.restore(text, now) }.getOrNull() != 0) continue
+            val size = historySize(now)
+            if (best == null || size > best.second) {
+                best = text to size
+                bestName = backup.name
+            }
+        }
+        val chosen = best
+        if (chosen != null) {
+            insights.restore(chosen.first, now)
+            log("insight: loaded $bestName (${chosen.second} trips and refuels)")
+        } else {
+            insights.restore("", now)
+        }
+        if (chosen == null && !kept.exists()) {
+            // Nothing readable and not even a copy could be made: leave the file alone.
+            saveBlocked = true
+            log("insight: saving disabled so the unreadable state is not overwritten")
+        }
+    }
+
+    private fun historyLines(f: File): Int =
+        runCatching { f.useLines { lines -> lines.count { it.startsWith("trip\t") || it.startsWith("refuel\t") } } }.getOrDefault(0)
+
+    private fun historySize(now: Long): Int = insights.snapshot(now).let { it.trips.size + it.refuels.size }
+
+    private val backupDir get() = File(appContext.filesDir, BACKUP_DIR)
+
+    /** Newest first. */
+    fun backups(): List<File> =
+        backupDir.listFiles { f -> f.name.startsWith("car-insights-") && f.name.endsWith(".txt") }
+            .orEmpty().sortedByDescending { it.name }
+
+    /** One copy a day of the saved state, the last [BACKUP_DAYS] days. */
+    private fun backupDaily() {
+        val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.ROOT).format(java.util.Date())
+        val target = File(backupDir, "car-insights-$day.txt")
+        if (target.exists() && System.currentTimeMillis() - target.lastModified() < BACKUP_REFRESH_MILLIS) return
+        // Never replace a backup with one holding less history: that is the copy a bad load would need.
+        if (target.exists() && historyLines(file) < historyLines(target)) return
+        backupDir.mkdirs()
+        file.copyTo(target, overwrite = true)
+        backups().drop(BACKUP_DAYS).forEach { it.delete() }
     }
 
     private var lastThrottledLog = 0L
@@ -243,6 +311,10 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
 
     companion object {
         const val STATE_FILE = "car-insights.txt"
+        const val BACKUP_DIR = "car-insights-backup"
+        private const val BACKUP_DAYS = 14
+        // Today's copy is refreshed at most every 10 min, so it follows the day's drives.
+        private const val BACKUP_REFRESH_MILLIS = 10 * 60_000L
         private const val TICK_MILLIS = 1_000L
         private const val SAVE_MILLIS = 30_000L
         private const val INSIGHT_TICK_MILLIS = 10_000L

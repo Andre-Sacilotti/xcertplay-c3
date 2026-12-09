@@ -264,14 +264,17 @@ class CarInsights(settings: InsightSettings = InsightSettings()) {
      * when that is 3 minutes or more before [atMillis] (emitting [InsightEvent.TripEnded]);
      * otherwise it goes on with the next readings.
      */
-    fun restore(text: String, atMillis: Long) {
+    /** Loads [text] from [save]; returns the number of garbled lines it had to skip. */
+    fun restore(text: String, atMillis: Long): Int {
+        var skipped = 0
         val events = synchronized(lock) {
-            val restored = InsightStore.restore(text, engine.settings)
+            val restored = InsightStore.restore(text, engine.settings) { skipped++ }
             restored.afterRestore(atMillis)
             engine = restored
             drain()
         }
         dispatch(events)
+        return skipped
     }
 
     private inline fun <T> update(block: (InsightEngine) -> T): T {

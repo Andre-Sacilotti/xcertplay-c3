@@ -85,7 +85,7 @@ internal object InsightStore {
     }
 
     /** A new engine from [text]; [base] supplies settings the text lacks. The caller runs [InsightEngine.afterRestore]. */
-    fun restore(text: String, base: InsightSettings): InsightEngine {
+    fun restore(text: String, base: InsightSettings, onSkipped: (String) -> Unit = {}): InsightEngine {
         val engine = InsightEngine(base)
         for (line in text.split('\n')) {
             val trimmed = line.trimEnd('\r')
@@ -94,7 +94,8 @@ internal object InsightStore {
                 val (type, fields) = parse(trimmed) ?: continue
                 apply(engine, type, fields)
             } catch (_: RuntimeException) {
-                // A garbled line costs only itself.
+                // A garbled line costs only itself; the caller keeps the file when any is skipped.
+                onSkipped(trimmed)
             }
         }
         engine.trips.sortByDescending { it.startMillis }

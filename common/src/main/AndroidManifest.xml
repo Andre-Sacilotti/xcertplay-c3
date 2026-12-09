@@ -21,7 +21,7 @@
         </intent>
     </queries>
 
-    <application>
+    <application android:name="com.shilapi.xcertplay.XcertplayApplication">
         <uses-library android:name="android.car" android:required="false" />
 
         <activity
