@@ -339,6 +339,21 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
         return ObdProtocol(number, description)
     }
 
+    /** Runs [block] with the adapter to itself (see [ElmSession.exclusive]). */
+    internal fun <T> exclusive(block: () -> T): T = session.exclusive(block)
+
+    /**
+     * A raw request for [EcuIdentification], refused unless it is a read: OBD modes 01 and 09,
+     * KWP2000 readECUIdentification (1A) and readDataByLocalIdentifier (21), and the adapter
+     * settings that only change framing (headers shown, header, long messages).
+     */
+    @Throws(IOException::class)
+    internal fun readOnly(text: String, timeoutMillis: Long = 2_000): ElmReply {
+        val compact = text.filterNot { it.isWhitespace() }.uppercase()
+        require(READ_ONLY.matches(compact)) { "not a read-only request: $text" }
+        return command(compact, timeoutMillis)
+    }
+
     private fun command(text: String, timeoutMillis: Long = 2_000): ElmReply =
         session.command(text, (timeoutMillis * timeoutScale).toLong().coerceAtLeast(1)).also { lastReplies.set(it) }
 
@@ -359,6 +374,7 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
         const val SEARCH_ATTEMPTS = 3
         const val SEARCH_PAUSE_MILLIS = 400L
         val LOCKABLE_PROTOCOL = Regex("[1-9A-C]")
+        val READ_ONLY = Regex("(01|09)[0-9A-F]{2}|(1A|21)[0-9A-F]{2}|ATH[01]|ATAL|ATNL|ATSH[0-9A-F]{6}")
         val VOLTS = Regex("([0-9]+(?:[.,][0-9]+)?)\\s*V?", RegexOption.IGNORE_CASE)
     }
 }
