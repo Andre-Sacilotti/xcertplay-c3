@@ -146,6 +146,16 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
   - When they drift, raise an Atenção alert naming the station, suggesting to keep the receipt.
   - Evidence, not proof. It needs 5 to 10 refuels to learn what is normal.
   - Extra ethanol in gasoline barely shows on a flex engine, which adapts to it; it only costs consumption.
+- [ ] **On-device anomaly detection**: learn what is normal for this car, and say when it stops being normal.
+  - **The model:** a small model that runs on the head unit, offline, at the OBD rate (about 1 reading per second per sensor). It learns online from the car's own data. Each signal is predicted from the operating point:
+    - coolant from load, speed and intake air;
+    - manifold pressure from rpm and throttle;
+    - fuel trims, ignition advance, battery voltage under load and lambda switching from their operating bins.
+  - **Detection:** it scores deviations with robust statistics, and only a sustained deviation counts, not a spike.
+  - **Alerts:** an Info or Atenção alert that names the signal and compares it to normal ("o motor esquenta mais rápido que o normal nesta carga"). Critical alerts stay rule-based.
+  - **History:** a "Comportamento" view in Diagnóstico.
+  - **Later:** a tiny autoencoder or isolation forest trained on the PC from the stick's recordings, shipped in the APK (TFLite) and compared with the online model.
+  - **Limits:** it needs a few weeks of driving to learn, before which it stays quiet. It is also the base for the suspect fuel alert.
 - [ ] **Radiator fan test (stage 1 and 2)**: only if the engine computer's identification (read since d44cb80) leads to its documented actuator commands; otherwise a workshop scanner.
 
 ## Credits and license
