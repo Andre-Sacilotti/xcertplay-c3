@@ -137,6 +137,16 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
 - [ ] **Car data strip beside CarPlay**: a narrow band that CarPlay leaves free, showing live engine data and alerts.
 - [ ] **Voice assistant for music.** Ask in natural language ("play that Coldplay song about yellow"). A language model understands the request, and the Spotify Web API plays it on the iPhone through Spotify Connect. Siri can't do this today.
 - [ ] **Self-update from GitHub Releases**, so the USB stick is no longer needed.
+- [ ] **Suspect fuel alert ("gasolina batizada")**
+  - After each refuel, compare the engine with its own history on the same fuel. The signals:
+    - fuel trims;
+    - ignition advance at the same rpm and load (knock retard);
+    - misfire codes and a rough idle;
+    - the tank's measured km/L.
+  - When they drift, raise an Atenção alert naming the station, suggesting to keep the receipt.
+  - Evidence, not proof. It needs 5 to 10 refuels to learn what is normal.
+  - Extra ethanol in gasoline barely shows on a flex engine, which adapts to it; it only costs consumption.
+- [ ] **Radiator fan test (stage 1 and 2)**: only if the engine computer's identification (read since d44cb80) leads to its documented actuator commands; otherwise a workshop scanner.
 
 ## Credits and license
 
