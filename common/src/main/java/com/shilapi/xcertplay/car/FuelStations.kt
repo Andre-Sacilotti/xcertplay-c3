@@ -82,24 +82,26 @@ class FuelStations private constructor(
             }
         }
 
-        private fun read(context: Context): FuelStations {
+        private fun read(context: Context): FuelStations =
+            GZIPInputStream(context.applicationContext.assets.open(ASSET)).bufferedReader(Charsets.UTF_8).useLines(::parse)
+
+        /** Builds the table from the asset's lines: `lat·1e5 TAB lon·1e5 TAB name`, `#` comments. */
+        internal fun parse(lines: Sequence<String>): FuelStations {
             val lats = IntList()
             val lons = IntList()
             val starts = IntList()
             val names = StringBuilder()
-            GZIPInputStream(context.applicationContext.assets.open(ASSET)).bufferedReader(Charsets.UTF_8).useLines { lines ->
-                for (line in lines) {
-                    if (line.isEmpty() || line[0] == '#') continue
-                    val a = line.indexOf('\t')
-                    val b = if (a < 0) -1 else line.indexOf('\t', a + 1)
-                    if (b < 0) continue
-                    val la = line.substring(0, a).toIntOrNull() ?: continue
-                    val lo = line.substring(a + 1, b).toIntOrNull() ?: continue
-                    lats.add(la)
-                    lons.add(lo)
-                    starts.add(names.length)
-                    names.append(line, b + 1, line.length)
-                }
+            for (line in lines) {
+                if (line.isEmpty() || line[0] == '#') continue
+                val a = line.indexOf('\t')
+                val b = if (a < 0) -1 else line.indexOf('\t', a + 1)
+                if (b < 0) continue
+                val la = line.substring(0, a).toIntOrNull() ?: continue
+                val lo = line.substring(a + 1, b).toIntOrNull() ?: continue
+                lats.add(la)
+                lons.add(lo)
+                starts.add(names.length)
+                names.append(line, b + 1, line.length)
             }
             starts.add(names.length)
             val lat = lats.toArray()
