@@ -16,6 +16,8 @@ data class AirPlayViewArea(
     val widthPixels: Int,
     val heightPixels: Int,
     val safeArea: AirPlayInsets? = null,
+    /** Overrides [AirPlayDisplayConfig.safeAreaDrawOutside] for this area (the strip keeps its column black). */
+    val drawOutsideSafeArea: Boolean? = null,
 )
 
 /** One display advertised to the phone in /info. */

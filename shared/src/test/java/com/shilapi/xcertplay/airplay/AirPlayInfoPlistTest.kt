@@ -128,6 +128,43 @@ class AirPlayInfoPlistTest {
     }
 
     @Test
+    fun aViewAreaCanKeepItsOwnDrawOutsideChoice() {
+        // The strip's area (same size, safe area without the strip's column) never draws there;
+        // the plain area keeps the display-wide choice.
+        val info = AirPlayInfoPlist.build(
+            AirPlayConfig(
+                deviceName = "test",
+                deviceId = "02:00:00:00:00:02",
+                btMac = "02:00:00:00:00:02",
+                sourceVersion = "366.0",
+                main = AirPlayDisplayConfig(
+                    widthPixels = 1024,
+                    heightPixels = 600,
+                    safeAreaDrawOutside = true,
+                    viewAreas = listOf(
+                        AirPlayViewArea(1024, 600, AirPlayInsets(left = 200), drawOutsideSafeArea = false),
+                        AirPlayViewArea(1024, 600),
+                    ),
+                    initialViewArea = 0,
+                ),
+            ),
+        )
+
+        val display = (info["displays"] as List<*>).single() as Map<*, *>
+        val areas = display["viewAreas"] as List<*>
+        assertEquals(2, areas.size)
+        val strip = (areas[0] as Map<*, *>)["safeArea"] as Map<*, *>
+        assertEquals(824, strip["widthPixels"])
+        assertEquals(600, strip["heightPixels"])
+        assertEquals(200, strip["originXPixels"])
+        assertEquals(false, strip["drawUIOutsideSafeArea"])
+        val plain = (areas[1] as Map<*, *>)["safeArea"] as Map<*, *>
+        assertEquals(1024, plain["widthPixels"])
+        assertEquals(0, plain["originXPixels"])
+        assertEquals(true, plain["drawUIOutsideSafeArea"])
+    }
+
+    @Test
     fun microphoneInputsAreAdvertisedOnlyWhenEnabled() {
         val base = AirPlayConfig(
             deviceName = "test",
