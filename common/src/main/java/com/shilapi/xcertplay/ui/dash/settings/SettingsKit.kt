@@ -88,6 +88,13 @@ internal object SettingsIcons {
     val checkButton by lazy { lucide("""<path d="M20 6 9 17l-5-5"/>""", 2.1f) }
     val cross by lazy { lucide("""<path d="M18 6 6 18"/><path d="m6 6 12 12"/>""", 2.4f) }
     val circle by lazy { lucide("""<circle cx="12" cy="12" r="9"/>""", 2f) }
+    /** Lucide "cpu": the engine computer. */
+    val chip by lazy {
+        lucide(
+            """<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/>""" +
+                """<path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>""",
+        )
+    }
     val fileText by lazy {
         lucide("""<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h6"/>""", 2.1f)
     }

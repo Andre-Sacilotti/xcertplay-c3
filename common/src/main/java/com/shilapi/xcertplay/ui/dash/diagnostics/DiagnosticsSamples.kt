@@ -50,6 +50,27 @@ internal object DiagnosticsSamples {
             rateEstimated = false,
         )
 
+    /** The saved report as [EcuIdentity.report] writes it, parsed like after a restart. */
+    private val ecuReport = """
+        Identificação da central do motor
+        app=1.4.2 lido=2026-12-09 21:40:12
+        protocolo=ISO 14230-4 (KWP FAST) endereço=10
+        resultado=3 respostas
+        funcional 1A 80: "9663518680 · 0261S04123" | bruto="5A 80 …"
+        funcional 21 80: 7F 21 11 (serviço não suportado) | bruto="7F 21 11"
+        física 10 1A 80: "9663518680 · 0261S04123" | bruto="5A 80 …"
+        física 10 1A 87: "1037358406" | bruto="5A 87 …"
+        física 10 1A 91: "SW 4.12 · HW 0261" | bruto="5A 91 …"
+        física 10 1A 92: NO DATA | bruto="NO DATA"
+    """.trimIndent()
+
+    val ecu: EcuUi get() = parseEcuReport(ecuReport)!!.copy(canRead = true)
+
+    val ecuSilent: EcuUi
+        get() = EcuUi(read = true, readAtMillis = System.currentTimeMillis() - 3 * 60_000L, lines = emptyList(), note = null, canRead = true, reading = false)
+
+    val ecuUnread = EcuUi(read = false, readAtMillis = null, lines = emptyList(), note = null, canRead = false, reading = false)
+
     val liveOff = LiveUi(live = false, cells = emptyList(), rate = null, rateEstimated = false)
 
     val clearReady: ClearUi

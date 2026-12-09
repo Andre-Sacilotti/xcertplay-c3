@@ -26,17 +26,24 @@ internal object MechanicReport {
             adapter = obd?.adapter?.second,
             protocol = obd?.detail.takeIf { obd?.phase == com.shilapi.xcertplay.car.CarObdController.Phase.LIVE },
             live = obd?.live.orEmpty(),
+            ecu = ecuUi(obd, parked = false),
             atMillis = atMillis,
         )
     }
 
-    fun build(report: DtcReport?, odometerKm: Double?, adapter: String?, protocol: String?, live: List<ObdReading>, atMillis: Long): String = buildString {
+    fun build(report: DtcReport?, odometerKm: Double?, adapter: String?, protocol: String?, live: List<ObdReading>, ecu: EcuUi?, atMillis: Long): String = buildString {
         val stamp = SimpleDateFormat("dd/MM/yyyy HH:mm", locale)
         appendLine("CITROËN C3 1.4 FLEX · RELATÓRIO PARA O MECÂNICO")
         appendLine("Gerado em ${stamp.format(Date(atMillis))}")
         odometerKm?.let { appendLine("Hodômetro: ~${number(it, 0)} km (estimado pelo app)") }
         adapter?.let { appendLine("Adaptador: $it" + (protocol?.let { p -> " · $p" } ?: "")) }
         appendLine()
+        if (ecu != null && ecu.read) {
+            appendLine("CENTRAL DO MOTOR (identificação)")
+            if (ecu.lines.isEmpty()) appendLine("A central não respondeu à identificação.")
+            for (line in ecu.lines) appendLine("  ${line.addressing} ${line.request}: ${line.text}")
+            appendLine()
+        }
         if (report == null) {
             appendLine("Os códigos ainda não foram lidos.")
             return@buildString

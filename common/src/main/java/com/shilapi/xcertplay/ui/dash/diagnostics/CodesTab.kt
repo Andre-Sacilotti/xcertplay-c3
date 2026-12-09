@@ -53,6 +53,7 @@ import com.shilapi.xcertplay.ui.dash.LocalDashMetrics
 import com.shilapi.xcertplay.ui.dash.PillStyle
 import com.shilapi.xcertplay.ui.dash.Rule
 import com.shilapi.xcertplay.ui.dash.VerticalRule
+import com.shilapi.xcertplay.ui.dash.isParked
 import com.shilapi.xcertplay.ui.dash.settings.Body
 import com.shilapi.xcertplay.ui.dash.settings.Caps
 import com.shilapi.xcertplay.ui.dash.settings.CheckLine
@@ -92,6 +93,7 @@ internal class CodesCallbacks(
     val report: () -> Unit = {},
     val clear: () -> Unit = {},
     val read: () -> Unit = {},
+    val readEcu: () -> Unit = {},
 )
 
 internal fun codesUi(report: DtcReport?, phase: CarObdController.Phase?, busy: Boolean): CodesUi {
@@ -117,6 +119,7 @@ internal fun codesUi(report: DtcReport?, phase: CarObdController.Phase?, busy: B
 internal fun CodesTab(env: DashEnv) {
     val report = env.insights?.snapshot?.diagnostics
     val ui = codesUi(report, env.obd?.phase, env.obd?.diagnosticsBusy == true)
+    val ecu = ecuUi(env.obd, env.isParked())
     var saving by remember { mutableStateOf(false) }
     CodesContent(
         ui,
@@ -133,7 +136,9 @@ internal fun CodesTab(env: DashEnv) {
             },
             clear = { env.nav.open(DashRoute.ClearCodes) },
             read = { env.obd?.requestDiagnostics() },
+            readEcu = { env.obd?.requestEcuIdentity() },
         ),
+        ecu = ecu,
         saved = MechanicReportState.matches(report?.readAtMillis)?.where ?: MechanicReportState.saved?.takeIf { it.where == ReportSaved.FAILED }?.where,
     )
 }
@@ -168,9 +173,12 @@ private fun levelIcon(level: AlertLevel): ImageVector = when (level) {
 }
 
 @Composable
-internal fun CodesContent(ui: CodesUi, callbacks: CodesCallbacks, initialSelection: Int = 0, saved: ReportSaved? = null) {
+internal fun CodesContent(ui: CodesUi, callbacks: CodesCallbacks, ecu: EcuUi, initialSelection: Int = 0, saved: ReportSaved? = null) {
     val m = LocalDashMetrics.current
-    var selected by remember(ui.codes.map { it.code }) { mutableIntStateOf(initialSelection.coerceIn(0, (ui.codes.size - 1).coerceAtLeast(0))) }
+    // A code card's index, or ECU_SELECTED for "Central do motor".
+    var selected by remember(ui.codes.map { it.code }) {
+        mutableIntStateOf(if (initialSelection == ECU_SELECTED) ECU_SELECTED else initialSelection.coerceIn(0, (ui.codes.size - 1).coerceAtLeast(0)))
+    }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.offset(m.d(72), m.d(124)).width(m.d(344))) {
             when {
@@ -196,18 +204,27 @@ internal fun CodesContent(ui: CodesUi, callbacks: CodesCallbacks, initialSelecti
             }
             if (ui.codes.isNotEmpty()) {
                 Gap(8)
-                Pill(
-                    if (ui.reading) tr("dash.diagnostics.reading") else tr("dash.diagnostics.read_again"),
-                    callbacks.read, style = PillStyle.GHOST, icon = SettingsIcons.refresh, enabled = ui.canRead && !ui.reading,
-                    padding = 0, fontSize = 17f,
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(m.d(24))) {
+                    Pill(
+                        if (ui.reading) tr("dash.diagnostics.reading") else tr("dash.diagnostics.read_again"),
+                        callbacks.read, style = PillStyle.GHOST, icon = SettingsIcons.refresh, enabled = ui.canRead && !ui.reading,
+                        padding = 0, fontSize = 17f,
+                    )
+                    Pill(
+                        tr("dash.diagnostics.ecu.open"), { selected = ECU_SELECTED }, style = PillStyle.GHOST, icon = SettingsIcons.chip,
+                        padding = 0, fontSize = 17f, color = if (selected == ECU_SELECTED) DashColors.Accent else null,
+                    )
+                }
             }
         }
         VerticalRule(Modifier.offset(m.d(440), m.d(124)).height(m.d(380)))
         Column(Modifier.offset(m.d(464), m.d(124)).width(m.d(488))) {
             val code = ui.codes.getOrNull(selected)
-            if (code != null) CodeDetail(code, ui.freeze?.takeIf { it.code.equals(code.code, ignoreCase = true) }, callbacks, saved)
-            else Calm(ui, callbacks, saved)
+            when {
+                selected == ECU_SELECTED && ui.codes.isNotEmpty() -> EcuPane(ecu, callbacks.readEcu)
+                code != null -> CodeDetail(code, ui.freeze?.takeIf { it.code.equals(code.code, ignoreCase = true) }, callbacks, saved)
+                else -> Calm(ui, callbacks, saved, ecu)
+            }
         }
     }
 }
@@ -382,7 +399,7 @@ private fun Unread(ui: CodesUi, callbacks: CodesCallbacks) {
 
 /** The right pane when there is no code to explain: what the app keeps watching, and a manual read. */
 @Composable
-private fun Calm(ui: CodesUi, callbacks: CodesCallbacks, saved: ReportSaved?) {
+private fun Calm(ui: CodesUi, callbacks: CodesCallbacks, saved: ReportSaved?, ecu: EcuUi) {
     val m = LocalDashMetrics.current
     Caps(tr("dash.diagnostics.watch"), size = 14f)
     Gap(14)
@@ -400,4 +417,11 @@ private fun Calm(ui: CodesUi, callbacks: CodesCallbacks, saved: ReportSaved?) {
         if (ui.readAtMillis != null) Pill(tr("dash.diagnostics.report"), callbacks.report, style = PillStyle.GHOST, fontSize = 19f, padding = 16)
     }
     SavedLine(saved)
+    Gap(20)
+    Rule()
+    Gap(14)
+    EcuBlock(ecu, callbacks.readEcu)
 }
+
+/** [CodesContent]'s selection when "Central do motor" is open in the right pane. */
+internal const val ECU_SELECTED = -1

@@ -107,7 +107,7 @@ internal fun DiagnosticsFrame(
 /** Every Diagnóstico screen and state with sample data, as `--es dash_preview <name>`. */
 object DiagnosticsPreviews : DashPreviewGroup {
     override val names: List<String> = listOf(
-        "diag.codes", "diag.codes.pending", "diag.codes.empty", "diag.codes.unread", "diag.clear", "diag.clear.blocked", "diag.live", "diag.live.off",
+        "diag.codes", "diag.codes.pending", "diag.codes.ecuid", "diag.codes.ecuid.silent", "diag.codes.empty", "diag.codes.unread", "diag.clear", "diag.clear.blocked", "diag.live", "diag.live.off",
     )
 
     @Composable
@@ -119,10 +119,12 @@ object DiagnosticsPreviews : DashPreviewGroup {
                 val tab = if (name.startsWith("diag.live")) DiagnosticsTab.LIVE else DiagnosticsTab.CODES
                 DiagnosticsFrame(tab, parked = true, onBack = {}, onTab = {}) {
                     when (name) {
-                        "diag.codes" -> CodesContent(DiagnosticsSamples.codes, CodesCallbacks())
-                        "diag.codes.pending" -> CodesContent(DiagnosticsSamples.codes, CodesCallbacks(), initialSelection = 1)
-                        "diag.codes.empty" -> CodesContent(DiagnosticsSamples.empty, CodesCallbacks())
-                        "diag.codes.unread" -> CodesContent(DiagnosticsSamples.unread, CodesCallbacks())
+                        "diag.codes" -> CodesContent(DiagnosticsSamples.codes, CodesCallbacks(), DiagnosticsSamples.ecu)
+                        "diag.codes.pending" -> CodesContent(DiagnosticsSamples.codes, CodesCallbacks(), DiagnosticsSamples.ecu, initialSelection = 1)
+                        "diag.codes.ecuid" -> CodesContent(DiagnosticsSamples.codes, CodesCallbacks(), DiagnosticsSamples.ecu, initialSelection = ECU_SELECTED)
+                        "diag.codes.ecuid.silent" -> CodesContent(DiagnosticsSamples.codes, CodesCallbacks(), DiagnosticsSamples.ecuSilent, initialSelection = ECU_SELECTED)
+                        "diag.codes.empty" -> CodesContent(DiagnosticsSamples.empty, CodesCallbacks(), DiagnosticsSamples.ecu)
+                        "diag.codes.unread" -> CodesContent(DiagnosticsSamples.unread, CodesCallbacks(), DiagnosticsSamples.ecuUnread)
                         "diag.live" -> LiveContent(DiagnosticsSamples.live, onAdapter = {})
                         else -> LiveContent(DiagnosticsSamples.liveOff, onAdapter = {})
                     }
