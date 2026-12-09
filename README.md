@@ -67,7 +67,7 @@ The connection screen stays out of the way: a clock while you wait, five plain-l
   - **Início:** the clock, the range estimate, the last trip with its GPS trace and the pending item.
   - **Trip summary.**
   - **Histórico:** trips, consumption with ethanol × gasoline from the car's own tanks, and spending by month.
-  - **Diagnóstico:** codes with likely causes for the C3 1.4, the ECU self-tests, the freeze frame, clearing codes behind a checklist, the live engine view and the engine computer's identification.
+  - **Diagnóstico:** codes with likely causes for the C3 1.4, the ECU self-tests, the freeze frame, clearing codes behind a checklist, the live engine view and the engine computer's identification. *Motor ao vivo* charts each reading over the last 1, 5 or 20 minutes.
   - **Ajustes:** pairing the adapter, the GPS test, alert limits, the car and maintenance, updates from the stick, data and backup, and the time zone.
   - **Abastecer:** the break-even calculator at the pump, "Abasteceu?" when the car stopped at a fuel station (an offline OpenStreetMap list), the keypad form and the verdict.
   - **Alerts:** banners while moving, cards when parked, and a full screen for a critical alert while parked. Critical alerts are spoken again every 2 minutes.
@@ -75,7 +75,8 @@ The connection screen stays out of the way: a clock while you wait, five plain-l
   - Modes: Essencial, Economia (with the estimated gear), Viagem and Diagnóstico.
   - A warning takes the strip over.
   - Siri and *Marcar*, which saves the last readings to the stick.
-  - It can be turned off in *Tela e vídeo* to get full-screen CarPlay back.
+  - Swipe it toward the screen edge to hide it (CarPlay goes full screen at once), and in from that edge to bring it back. Swipe it toward CarPlay to open Início over the phone's screen.
+  - It can be turned off in *Tela e vídeo*; then the strip's area isn't declared to the iPhone at all.
 - **Trip tracks and place names**, daily backups of the car data, and the app's own time zone from GPS (the head unit is set to China time).
 
 **Tested without a car.** Device tests run on an Android 8.1 emulator against QEMU's `usb-net` device, which reproduces both head-unit failures above. With the old code, the tests fail with the same errors the car logged. See [Testing](#testing).
