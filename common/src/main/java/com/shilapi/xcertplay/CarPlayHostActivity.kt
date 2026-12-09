@@ -800,6 +800,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     java.io.File(filesDir, CarInsightsHost.STATE_FILE),
                     java.io.File(filesDir, PlaceNames.FILE_NAME),
                     tripTracks.namesFile,
+                    CarObdController.ecuIdentityFile(this),
                 )
             },
             folders = {
@@ -1082,6 +1083,10 @@ class CarPlayHostActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OBD_SURVEY, false)) {
             intent.removeExtra(EXTRA_OBD_SURVEY)
             carObd.requestSurvey()
+        }
+        if (intent.getBooleanExtra(EXTRA_OBD_ECU_ID, false)) {
+            intent.removeExtra(EXTRA_OBD_ECU_ID)
+            carObd.requestEcuIdentity()
         }
         if (intent.getBooleanExtra(EXTRA_OBD_SETTINGS, false)) {
             intent.removeExtra(EXTRA_OBD_SETTINGS)
@@ -5245,6 +5250,7 @@ class CarPlayHostActivity : ComponentActivity() {
         const val EXTRA_OBD_ADAPTER = "obd_adapter"
         const val EXTRA_OBD_SURVEY = "obd_survey"
         const val EXTRA_OBD_SETTINGS = "obd_settings"
+        const val EXTRA_OBD_ECU_ID = "obd_ecu_id"
         private const val OBD_EXPORT_MAX_BYTES = 8L * 1024 * 1024
         private const val FORK_PREFS = "xcertplay_c3"
         private const val KEY_THEME = "theme"
