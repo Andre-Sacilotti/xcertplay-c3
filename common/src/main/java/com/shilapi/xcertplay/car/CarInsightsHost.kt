@@ -361,7 +361,9 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
             }
             false -> {
                 val since = stillSince ?: now.also { stillSince = it }
-                now - since >= PARKED_AFTER_MILLIS
+                // Already parked (speed was unknown, e.g. OBD just connected) stays parked; only a
+                // car that was moving waits the 3 s.
+                parkedNow || now - since >= PARKED_AFTER_MILLIS
             }
             null -> {
                 stillSince = null
