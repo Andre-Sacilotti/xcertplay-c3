@@ -669,6 +669,7 @@ class CarPlayHostActivity : ComponentActivity() {
             insights = if (::insightsHost.isInitialized) insightsHost else null,
             obd = if (::carObd.isInitialized) carObd else null,
             stick = if (::stickSync.isInitialized) stickSync else null,
+            tracks = if (::tripTracks.isInitialized) tripTracks else null,
         )
     }
     private var mediaWatch: BroadcastReceiver? = null

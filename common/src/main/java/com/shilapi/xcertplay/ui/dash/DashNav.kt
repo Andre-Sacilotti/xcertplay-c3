@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.shilapi.xcertplay.car.CarInsightsHost
 import com.shilapi.xcertplay.car.CarObdController
+import com.shilapi.xcertplay.car.TripTrackRecorder
 import com.shilapi.xcertplay.car.UsbStickSync
 import com.shilapi.xcertplay.ui.dash.alerts.AlertActions
 import com.shilapi.xcertplay.ui.dash.alerts.AlertRoutes
@@ -71,6 +72,8 @@ class DashEnv(
     val insights: CarInsightsHost? = null,
     val obd: CarObdController? = null,
     val stick: UsbStickSync? = null,
+    /** GPS tracks and place names of the trips: `track(start)`, `places(start)`, `setName`, `revision`. */
+    val tracks: TripTrackRecorder? = null,
     val home: HomeActions = object : HomeActions {},
     val alerts: AlertActions = object : AlertActions {},
     val refuel: RefuelActions = object : RefuelActions {},
@@ -80,10 +83,10 @@ class DashEnv(
 )
 
 /**
- * "Parado é um estado, não um palpite": 0 km/h for 3 s. Forms, lists and settings show only
- * when parked. True until the data layer reports the speed (then the host's parked state).
+ * "Parado é um estado, não um palpite": forms, lists and settings show only when parked.
+ * From [CarInsightsHost.parked] (OBD speed, else GPS speed); true without the insights (previews).
  */
-fun DashEnv.isParked(): Boolean = true
+fun DashEnv.isParked(): Boolean = insights?.parked ?: true
 
 /** Draws [route]; each group owns its `XxxRoutes` object. */
 @Composable
