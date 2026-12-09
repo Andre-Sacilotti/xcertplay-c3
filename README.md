@@ -156,6 +156,24 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
   - **History:** a "Comportamento" view in Diagnóstico.
   - **Later:** a tiny autoencoder or isolation forest trained on the PC from the stick's recordings, shipped in the APK (TFLite) and compared with the online model.
   - **Limits:** it needs a few weeks of driving to learn, before which it stays quiet. It is also the base for the suspect fuel alert.
+- [ ] **Read the body computer (BSI).**
+  - The C3's standard OBD has no fuel level, so the app keeps a virtual tank and asks for the odometer. The BSI knows the real fuel level, the odometer, the outside temperature and maybe the oil warning.
+  - It speaks a PSA protocol, possibly on the same OBD socket. Start with a read-only identification, like the engine computer's, to see who answers.
+- [ ] **iPhone companion page over the hotspot.**
+  - With the head unit on the iPhone's hotspot, a small web server on it lets Safari browse the history, edit refuels, name places and export to a spreadsheet. Typing belongs on the iPhone.
+  - An iOS Shortcut can log a refuel by voice ("E aí Siri, abasteci 40 litros a 5,89").
+- [ ] **Car health trends (predictive maintenance)**, from data the app already collects:
+  - battery: the cranking voltage dip, month by month, warns weeks before the battery dies;
+  - thermostat: a slower warm-up at the same outside temperature suggests it is stuck open;
+  - catalyst and lambda: compare the probes before and after the catalyst;
+  - oil: the change interval also counts cold starts and short trips (severe use), not only km.
+- [ ] **Tyre pressure in the strip**, from cheap Bluetooth LE valve-cap sensors, if the head unit's Bluetooth supports LE. It shows the 4 tyres and warns of a slow puncture.
+- [ ] **Live economy coach**
+  - A shift indicator in the strip, from the estimated gear and the rpm.
+  - A comparison of routes between the same places (Casa → Trabalho), by cost and by time of day.
+- [ ] **Next maneuver in the strip**: declare a route-guidance display to the iPhone, so Apple Maps sends the next turn and the arrival time. It changes what the iPhone checks at connection, so it would be an experimental option, off by default.
+- [ ] **"Seu ano no C3"**: a yearly recap with the km driven, fuel spending, the best km/L, the longest trip and the savings from ethanol.
+- [ ] **Experimental: listen to the engine.** Use the head unit's microphone to compare the idle sound with its normal: a squealing belt, a misfiring cylinder. Research.
 - [ ] **Radiator fan test (stage 1 and 2)**: only if the engine computer's identification (read since d44cb80) leads to its documented actuator commands; otherwise a workshop scanner.
 
 ## Credits and license
