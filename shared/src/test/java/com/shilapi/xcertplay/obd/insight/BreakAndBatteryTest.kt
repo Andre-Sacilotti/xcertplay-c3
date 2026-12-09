@@ -12,8 +12,14 @@ import org.junit.Test
 class BreakAndBatteryTest {
     private val battery = -1
 
-    @Test fun breakReminderAfterTwoHoursWithoutALongStop() {
+    @Test fun breakReminderIsOffByDefault() {
         val feed = Feed()
+        feed.drive(3 * 3_600, kmh = 60.0, stepMillis = 10_000)
+        assertTrue(feed.alerts().none { it.kind == AlertKind.DRIVING_BREAK })
+    }
+
+    @Test fun breakReminderAfterTwoHoursWithoutALongStop() {
+        val feed = Feed(CarInsights(InsightSettings(breakReminder = true)))
         val start = feed.now
         feed.drive(3_600, kmh = 60.0, stepMillis = 10_000)
         // Ten minutes parked with the engine off end the trip, but are no real pause: the

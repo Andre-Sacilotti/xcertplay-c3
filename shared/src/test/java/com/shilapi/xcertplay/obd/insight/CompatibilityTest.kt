@@ -66,7 +66,7 @@ class CompatibilityTest {
         assertEquals(1.02, settings.speedCorrection, 0.0)
         assertEquals(1.1, settings.fuelCalibration, 0.0)
         assertEquals(12.3, settings.thresholds.chargingCriticalVolts, 0.0)
-        assertTrue(settings.breakReminder)
+        assertFalse(settings.breakReminder)
 
         assertEquals(listOf(1_796_790_000_000L, 1_796_770_000_000L, 1_796_760_000_000L), snapshot.trips.map { it.startMillis })
         val old = snapshot.trips.first()

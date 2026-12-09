@@ -53,8 +53,11 @@ data class InsightSettings(
     val speedCorrection: Double = 1.0,
     /** Multiplies the estimated fuel use; refined from full-tank to full-tank refuels. */
     val fuelCalibration: Double = 1.0,
-    /** [AlertKind.DRIVING_BREAK] after two hours of driving without a 15-minute stop. */
-    val breakReminder: Boolean = true,
+    /**
+     * [AlertKind.DRIVING_BREAK] after two hours of driving without a 15-minute stop. Off unless
+     * turned on in Ajustes → Alertas: the owner found it unwanted.
+     */
+    val breakReminder: Boolean = false,
 )
 
 enum class AlertKind {
