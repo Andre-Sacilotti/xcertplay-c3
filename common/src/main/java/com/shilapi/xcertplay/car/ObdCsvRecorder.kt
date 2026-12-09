@@ -62,8 +62,9 @@ class ObdCsvRecorder(private val directory: File, private val log: (String) -> U
     }
 
     /**
-     * Keeps weeks of driving: a full tank to full tank comparison needs every drive in between.
-     * About 1 MB per hour of driving, so the byte budget is the limit that normally applies.
+     * Keeps months of driving: a full tank to full tank comparison needs every drive in between.
+     * About 1 MB per hour of driving, so with 1 GB the byte budget still lasts hundreds of hours
+     * (the head unit has 22 GB free) and is the limit that normally applies.
      */
     private fun prune() {
         val files = directory.listFiles { file -> file.name.startsWith("obd-") && file.name.endsWith(".csv") }
@@ -76,8 +77,8 @@ class ObdCsvRecorder(private val directory: File, private val log: (String) -> U
     }
 
     companion object {
-        const val MAX_FILES = 2_000
-        const val MAX_BYTES = 300L * 1024 * 1024
+        const val MAX_FILES = 5_000
+        const val MAX_BYTES = 1_024L * 1024 * 1024
         private const val FLUSH_PERIOD_MILLIS = 5_000L
 
         /** The newest recordings first, for the log export. */
