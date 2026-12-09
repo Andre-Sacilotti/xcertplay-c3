@@ -183,7 +183,13 @@ private fun ModeHeader(mode: StripMode, handlers: StripHandlers) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        BasicText(upper(name), style = DashText.kicker(15f), maxLines = 1)
+        // "Diagnóstico" is longer than the mockups' titles: tighter, so it clears the dots.
+        val long = name.length > 9
+        BasicText(
+            upper(name),
+            style = if (long) DashText.kicker(14f).copy(letterSpacing = 0.04.em) else DashText.kicker(15f),
+            maxLines = 1, overflow = TextOverflow.Clip, modifier = Modifier.weight(1f),
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(m.d(5))) {
             for (each in StripMode.entries) {
                 Box(Modifier.size(m.d(7)).background(if (each == mode) DashColors.Accent else DashColors.ButtonRing, CircleShape))
@@ -373,7 +379,6 @@ private fun AlertBody(alert: StripAlertView, handlers: StripHandlers, modifier: 
                 BasicText(alert.title, style = DashText.body(17f, alert.level.color, FontWeight.SemiBold, line = 1.3f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (alert.value.isNotEmpty()) {
-                Spacer(Modifier.height(m.d(10)))
                 val size = when {
                     alert.value.length <= 3 -> 76f
                     alert.value.length == 4 -> 60f
@@ -387,7 +392,6 @@ private fun AlertBody(alert: StripAlertView, handlers: StripHandlers, modifier: 
                     }
                 }
             }
-            Spacer(Modifier.height(m.d(8)))
             BasicText(alert.line, style = DashText.body(17f, DashColors.Ink, line = 1.35f), maxLines = 3, overflow = TextOverflow.Ellipsis)
             alert.note?.let { BasicText(it, style = DashText.body(17f, DashColors.Muted, line = 1.35f), maxLines = 2, overflow = TextOverflow.Ellipsis) }
             if (alert.chart.isNotEmpty()) {
@@ -395,13 +399,14 @@ private fun AlertBody(alert: StripAlertView, handlers: StripHandlers, modifier: 
                 val present = alert.chart.filterNotNull() + listOfNotNull(alert.reference)
                 val lo = present.min()
                 val hi = present.max()
-                val pad = maxOf((hi - lo) * 0.25f, 1f)
+                // As the mockup: the latest point near the top, room below for the climb.
+                val span = maxOf(hi - lo, 2f)
                 LineChart(
                     alert.chart,
                     Modifier.width(m.d(164)).height(m.d(60)),
                     color = alert.level.color,
-                    min = lo - pad,
-                    max = hi + pad,
+                    min = lo - span * 0.4f,
+                    max = hi + span * 0.1f,
                     references = listOfNotNull(alert.reference),
                     referenceColor = DashColors.ButtonRing,
                 )

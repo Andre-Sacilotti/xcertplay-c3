@@ -2,14 +2,12 @@ package com.shilapi.xcertplay.ui.dash.strip
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,6 +19,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
@@ -71,14 +73,15 @@ interface StripActions {
     fun enabled(): Boolean = StripSettings.enabled
 
     /**
-     * Turns the strip on or off. The host applies it to the running CarPlay session when it can
-     * (a view-area switch, no reconnect), otherwise on the next connection.
+     * Turns the strip on or off. Off is a live view-area switch (no reconnect). On, after a
+     * connection that started with it off, needs CarPlay to reconnect (a few seconds without
+     * video): the host does it at once, so offer this parked only.
      */
     fun setEnabled(on: Boolean) = StripSettings.changeEnabled(on)
 
     fun side(): StripSide = StripSettings.side
 
-    /** Left (the driver's side, the default) or right; the host reconnects CarPlay to apply it. */
+    /** Left (the driver's side, the default) or right; the host reconnects CarPlay to apply it (parked only). */
     fun setSide(side: StripSide) = StripSettings.changeSide(side)
 
     /** Opens the legacy display settings, where the strip's switch and side also live. */
@@ -247,7 +250,14 @@ object StripPreviews : DashPreviewGroup {
                 Modifier
                     .fillMaxSize()
                     .padding(m.d(14))
-                    .border(1.dp, DashColors.Ring, RoundedCornerShape(m.d(10))),
+                    .drawBehind {
+                        val radius = m.d(10).toPx()
+                        drawRoundRect(
+                            DashColors.Ring,
+                            cornerRadius = CornerRadius(radius, radius),
+                            style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))),
+                        )
+                    },
             )
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 BasicText("CARPLAY", style = DashText.body(22f, DashColors.Faint, FontWeight.SemiBold).copy(letterSpacing = 0.32.em))
@@ -275,6 +285,7 @@ object StripPreviews : DashPreviewGroup {
             var learned: LearnedRange? = null
             var crank: com.shilapi.xcertplay.obd.insight.CrankEvent? = null
             when (name) {
+                "strip.chip" -> live[0x0D] = 42.0
                 "strip.trip" -> {
                     range = 158.0
                     guidance = StripGuidance(StripManeuver.RIGHT, 400, "Av. Norte-Sul", at(22, 15), 18.0, 24)
@@ -285,7 +296,7 @@ object StripPreviews : DashPreviewGroup {
                     range = 180.0
                     learned = LearnedRange(22.0, 88.0, 103.0)
                     alerts = listOf(CarAlert(AlertKind.COOLANT_HIGH, AlertLevel.WARNING, "Motor esquentando", "", now - 60_000))
-                    history = series(now, 0x05) { minute -> if (minute < 7.0) 92.0 + 0.3 * kotlin.math.sin(minute * 3) else 92.0 + 16.0 * ((minute - 7.0) / 3.0).pow(1.6) }
+                    history = series(now, 0x05) { minute -> if (minute < 7.0) 92.0 + 0.8 * minute / 7.0 else 92.8 + 15.2 * ((minute - 7.0) / 3.0).pow(1.6) }
                 }
                 "strip.alert.battery" -> {
                     live[ObdPids.BATTERY_VOLTAGE] = 12.1
