@@ -187,7 +187,7 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
 - [ ] **Next maneuver in the strip**: declare a route-guidance display to the iPhone, so Apple Maps sends the next turn and the arrival time. It changes what the iPhone checks at connection, so it would be an experimental option, off by default.
 - [ ] **"Seu ano no C3"**: a yearly recap with the km driven, fuel spending, the best km/L, the longest trip and the savings from ethanol.
 - [ ] **Experimental: listen to the engine.** Use the head unit's microphone to compare the idle sound with its normal: a squealing belt, a misfiring cylinder. Research.
-- [ ] **Radiator fan test (stage 1 and 2)**: only if the engine computer's identification (read since d44cb80) leads to its documented actuator commands; otherwise a workshop scanner.
+- [ ] **Radiator fan test (stage 1 and 2)**: not possible over OBD. The engine computer (K-line address 0x10) refuses every identification request in its OBD session (KWP `1A`/`21` → `7F 11`, read on 2026-12-09), so its actuator commands can't be looked up. A workshop scanner with PSA actuator tests can do it. The app keeps checking stage 1 indirectly, from the temperature at which the fan cuts in.
 
 ## Credits and license
 
