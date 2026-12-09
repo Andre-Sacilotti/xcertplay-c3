@@ -82,8 +82,16 @@ class FuelStations private constructor(
             }
         }
 
-        private fun read(context: Context): FuelStations =
-            GZIPInputStream(context.applicationContext.assets.open(ASSET)).bufferedReader(Charsets.UTF_8).useLines(::parse)
+        /**
+         * The build un-gzips a `.gz` asset and drops the suffix (deflated in the APK all the same),
+         * so the table is read under its plain name; the `.gz` name only in case a build keeps it.
+         */
+        private fun read(context: Context): FuelStations {
+            val assets = context.applicationContext.assets
+            val stream = runCatching { assets.open(ASSET.removeSuffix(".gz")) }.getOrNull()
+                ?: GZIPInputStream(assets.open(ASSET))
+            return stream.bufferedReader(Charsets.UTF_8).useLines(::parse)
+        }
 
         /** Builds the table from the asset's lines: `lat·1e5 TAB lon·1e5 TAB name`, `#` comments. */
         internal fun parse(lines: Sequence<String>): FuelStations {

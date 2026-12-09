@@ -70,6 +70,11 @@ object RefuelStopWatch {
     private const val FIX_MILLIS = 3_000L
     private const val MIN_STOP_MILLIS = 2 * 60_000L
     private const val MAX_STOP_MILLIS = 30 * 60_000L
+    private const val LISTEN_RETRY_MILLIS = 30_000L
+    /** How long [here] outlives the last fix (a fuel station's roof blocks GPS). */
+    private const val HERE_STALE_MILLIS = 10 * 60_000L
+    /** How long an engine start waits for the station table before it is let go. */
+    private const val START_WAIT_MILLIS = 60_000L
     const val HERE_METERS = 40.0
     const val STOP_METERS = 60.0
 
@@ -83,6 +88,12 @@ object RefuelStopWatch {
     private var lastSavedElapsed = 0L
     private var fix: Location? = null
     private var fixElapsed = 0L
+    private var lastListenTry = 0L
+    /** An engine start waiting for the station table (it loads in the background after boot). */
+    private var pendingStart: PendingStart? = null
+
+    /** The engine started at [atMillis]; it last ran at [lastRunningMillis], at [lat], [lon]. */
+    private class PendingStart(val atMillis: Long, val lastRunningMillis: Long, val lat: Double, val lon: Double)
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -141,6 +152,7 @@ object RefuelStopWatch {
     @SuppressLint("MissingPermission")
     private fun listen() {
         val app = context ?: return
+        lastListenTry = SystemClock.elapsedRealtime()
         if (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
         val manager = app.getSystemService(LocationManager::class.java) ?: return
         try {
@@ -164,21 +176,40 @@ object RefuelStopWatch {
     private fun tick() {
         val location = freshFix()
         val stations = FuelStations.ifLoaded()
-        val near = if (location != null && stations != null) stations.nearest(location.latitude, location.longitude, HERE_METERS) else null
+        // A pump roof can hide the sky: without a fresh fix the station stays for a while.
+        val keep = location == null && fix != null && SystemClock.elapsedRealtime() - fixElapsed <= HERE_STALE_MILLIS
+        val near = when {
+            keep -> here
+            location != null && stations != null -> stations.nearest(location.latitude, location.longitude, HERE_METERS)
+            else -> null
+        }
         // Only a different station is news: the distance changes with every fix.
-        if (near?.lat != here?.lat || near?.lon != here?.lon) here = near
+        if (near?.lat != here?.lat || near?.lon != here?.lon) {
+            Log.i(TAG, if (near != null) "at a fuel station (${near.distanceMeters.toInt()} m)" else "away from fuel stations")
+            here = near
+        }
+        val elapsed = SystemClock.elapsedRealtime()
+        // The location permission may come after the first start.
+        if (!listening && elapsed - lastListenTry >= LISTEN_RETRY_MILLIS) listen()
 
         val rpm = obd?.latestRpm ?: return
-        val running = rpm.first >= RPM_RUNNING && SystemClock.elapsedRealtime() - rpm.second <= RPM_FRESH_MILLIS
+        val running = rpm.first >= RPM_RUNNING && elapsed - rpm.second <= RPM_FRESH_MILLIS
         val previous = wasRunning
         wasRunning = running
         if (!running) return
         val now = System.currentTimeMillis()
         if (previous != true) {
-            onEngineStart(now, location, stations)
+            pendingStart = startFromSaved(now)
             lastStartMillis = now
         }
-        val elapsed = SystemClock.elapsedRealtime()
+        pendingStart?.let { start ->
+            if (stations != null) {
+                pendingStart = null
+                onEngineStart(start, location, stations)
+            } else if (now - start.atMillis > START_WAIT_MILLIS) {
+                pendingStart = null
+            }
+        }
         if (elapsed - lastSavedElapsed >= SAVE_MILLIS || previous != true) {
             lastSavedElapsed = elapsed
             prefs?.edit()?.apply {
@@ -194,23 +225,29 @@ object RefuelStopWatch {
         }
     }
 
-    /** The engine runs again: was it off for a refuel-sized while next to a station? */
-    private fun onEngineStart(now: Long, location: Location?, stations: FuelStations?) {
-        val saved = prefs ?: return
+    /**
+     * Where and when the engine last ran, read before this start overwrites it; null when the
+     * stop was too short or too long for a refuel, or its place is unknown.
+     */
+    private fun startFromSaved(now: Long): PendingStart? {
+        val saved = prefs ?: return null
         val lastRunning = saved.getLong(KEY_RUN_AT, 0L)
-        if (lastRunning <= 0L || !saved.contains(KEY_RUN_LAT)) return
-        val off = now - lastRunning
-        if (off !in MIN_STOP_MILLIS..MAX_STOP_MILLIS) return
-        val lat = saved.getFloat(KEY_RUN_LAT, 0f).toDouble()
-        val lon = saved.getFloat(KEY_RUN_LON, 0f).toDouble()
+        if (lastRunning <= 0L || !saved.contains(KEY_RUN_LAT)) return null
+        if (now - lastRunning !in MIN_STOP_MILLIS..MAX_STOP_MILLIS) return null
+        return PendingStart(now, lastRunning, saved.getFloat(KEY_RUN_LAT, 0f).toDouble(), saved.getFloat(KEY_RUN_LON, 0f).toDouble())
+    }
+
+    /** The engine runs again after a refuel-sized stop: was the car next to a station? */
+    private fun onEngineStart(start: PendingStart, location: Location?, stations: FuelStations) {
         // Where the car stands now must be where it stopped (a fix may not be back yet).
         if (location != null) {
             val moved = FloatArray(1)
-            Location.distanceBetween(lat, lon, location.latitude, location.longitude, moved)
+            Location.distanceBetween(start.lat, start.lon, location.latitude, location.longitude, moved)
             if (moved[0] > 2 * STOP_METERS) return
         }
-        val station = stations?.nearest(lat, lon, STOP_METERS) ?: return
+        val station = stations.nearest(start.lat, start.lon, STOP_METERS) ?: return
+        val off = start.atMillis - start.lastRunningMillis
         Log.i(TAG, "engine off ${off / 60_000} min next to a fuel station (${station.distanceMeters.toInt()} m)")
-        stop = StationStop(station.name, lastRunning, ((off + 30_000) / 60_000).toInt(), now)
+        stop = StationStop(station.name, start.lastRunningMillis, ((off + 30_000) / 60_000).toInt(), start.atMillis)
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -213,8 +214,10 @@ internal fun RefuelOverlay(env: DashEnv, parked: Boolean, stripVisible: Boolean,
         return
     }
 
-    // Abastecer 1: parked 5 s at a station.
-    val here = RefuelStopWatch.here ?: return
+    // Abastecer 1: parked 5 s at a station. Once up, the card stays while the car is parked,
+    // even if the station drops out with the GPS fix.
+    var shown by remember { mutableStateOf<FuelStations.Station?>(null) }
+    val here = RefuelStopWatch.here ?: shown ?: return
     val key = stationKey(here)
     var dwelled by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(parkedSince, key) {
@@ -226,6 +229,7 @@ internal fun RefuelOverlay(env: DashEnv, parked: Boolean, stripVisible: Boolean,
     val closed = RefuelStore.calculatorClosed
     if (dwelled != key) return
     if (closed != null && closed.first == key && System.currentTimeMillis() - closed.second < CALCULATOR_QUIET_MILLIS) return
+    SideEffect { shown = here }
     Box(Modifier.fillMaxSize()) {
         CalculatorHost(env, here.name, onClose = { RefuelStore.calculatorClosed = key to System.currentTimeMillis() })
     }
