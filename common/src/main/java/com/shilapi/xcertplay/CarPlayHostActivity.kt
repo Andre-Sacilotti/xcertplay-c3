@@ -652,6 +652,22 @@ class CarPlayHostActivity : ComponentActivity() {
     private lateinit var insightsHost: CarInsightsHost
     private lateinit var alertSound: CarAlertSound
     private lateinit var stickSync: UsbStickSync
+
+    /** The car screens' back stack (Início, Histórico, Diagnóstico, Ajustes, Abastecer…). */
+    private val dashNav = com.shilapi.xcertplay.ui.dash.DashNav()
+
+    /** Debuggable builds: a sample-data screen from `--es dash_preview <name>`; null when none. */
+    private var dashPreview by mutableStateOf<String?>(null)
+
+    /** Built on first use, after onCreate has created the controllers it points to. */
+    private val dashEnv by lazy {
+        com.shilapi.xcertplay.ui.dash.DashEnv(
+            nav = dashNav,
+            insights = if (::insightsHost.isInitialized) insightsHost else null,
+            obd = if (::carObd.isInitialized) carObd else null,
+            stick = if (::stickSync.isInitialized) stickSync else null,
+        )
+    }
     private var mediaWatch: BroadcastReceiver? = null
     /** The car panel over CarPlay or the home screen (CarPlay's car icon, or the home button). */
     private var carPanelOpen by mutableStateOf(false)
@@ -809,7 +825,11 @@ class CarPlayHostActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (!menuOpen && technicalHomeVisible) {
+                    if (dashPreview != null) {
+                        dashPreview = null
+                    } else if (!menuOpen && dashNav.current != null) {
+                        dashNav.back()
+                    } else if (!menuOpen && technicalHomeVisible) {
                         technicalHomeVisible = false
                     } else if (menuOpen) {
                         when {
@@ -1065,10 +1085,70 @@ class CarPlayHostActivity : ComponentActivity() {
             intent.removeExtra(EXTRA_OBD_SURVEY)
             carObd.requestSurvey()
         }
+        intent.getStringExtra(EXTRA_DASH_PREVIEW)?.let { name ->
+            intent.removeExtra(EXTRA_DASH_PREVIEW)
+            if (name == "list") {
+                appendLog("dash previews: ${com.shilapi.xcertplay.ui.dash.DashPreviews.names.joinToString(" ")}")
+            } else {
+                dashPreview = name
+            }
+        }
+        intent.getStringExtra(EXTRA_DASH_OPEN)?.let { name ->
+            intent.removeExtra(EXTRA_DASH_OPEN)
+            debugDashRoute(name)?.let { dashNav.closeAll(); dashNav.open(it) }
+        }
         if (intent.getBooleanExtra(EXTRA_OBD_SETTINGS, false)) {
             intent.removeExtra(EXTRA_OBD_SETTINGS)
             openSettingsMenu()
             settingsCategory = SettingsCategory.OBD
+        }
+    }
+
+    /** `--es dash_open home|summary|trips|consumption|spending|codes|live|clear|settings|gps|alerts|car|updates|data|calculator|refuel`. */
+    private fun debugDashRoute(name: String): com.shilapi.xcertplay.ui.dash.DashRoute? {
+        return when (name) {
+            "home" -> com.shilapi.xcertplay.ui.dash.DashRoute.Home
+            "summary" -> com.shilapi.xcertplay.ui.dash.DashRoute.TripSummary()
+            "trips" -> com.shilapi.xcertplay.ui.dash.DashRoute.History(com.shilapi.xcertplay.ui.dash.HistoryTab.TRIPS)
+            "consumption" -> com.shilapi.xcertplay.ui.dash.DashRoute.History(com.shilapi.xcertplay.ui.dash.HistoryTab.CONSUMPTION)
+            "spending" -> com.shilapi.xcertplay.ui.dash.DashRoute.History(com.shilapi.xcertplay.ui.dash.HistoryTab.SPENDING)
+            "codes" -> com.shilapi.xcertplay.ui.dash.DashRoute.Diagnostics(com.shilapi.xcertplay.ui.dash.DiagnosticsTab.CODES)
+            "live" -> com.shilapi.xcertplay.ui.dash.DashRoute.Diagnostics(com.shilapi.xcertplay.ui.dash.DiagnosticsTab.LIVE)
+            "clear" -> com.shilapi.xcertplay.ui.dash.DashRoute.ClearCodes
+            "settings" -> com.shilapi.xcertplay.ui.dash.DashRoute.Settings()
+            "gps" -> com.shilapi.xcertplay.ui.dash.DashRoute.Settings(com.shilapi.xcertplay.ui.dash.SettingsSection.GPS)
+            "alerts" -> com.shilapi.xcertplay.ui.dash.DashRoute.Settings(com.shilapi.xcertplay.ui.dash.SettingsSection.ALERTS)
+            "car" -> com.shilapi.xcertplay.ui.dash.DashRoute.Settings(com.shilapi.xcertplay.ui.dash.SettingsSection.CAR)
+            "updates" -> com.shilapi.xcertplay.ui.dash.DashRoute.Settings(com.shilapi.xcertplay.ui.dash.SettingsSection.UPDATES)
+            "data" -> com.shilapi.xcertplay.ui.dash.DashRoute.Settings(com.shilapi.xcertplay.ui.dash.SettingsSection.DATA)
+            "calculator" -> com.shilapi.xcertplay.ui.dash.DashRoute.RefuelCalculator
+            "refuel" -> com.shilapi.xcertplay.ui.dash.DashRoute.RefuelForm
+            else -> null
+        }
+    }
+
+    /** The car screens over everything else: alert banners and cards, then the open screen. */
+    @Composable
+    private fun BoxScope.DashLayer() {
+        val env = dashEnv
+        com.shilapi.xcertplay.ui.dash.alerts.AlertRoutes.Overlay(this, env)
+        val preview = dashPreview
+        if (preview != null) {
+            com.shilapi.xcertplay.ui.dash.DashSurface {
+                if (!com.shilapi.xcertplay.ui.dash.DashPreviews.Show(preview, env)) {
+                    androidx.compose.foundation.text.BasicText(
+                        "No preview \"$preview\". Names: ${com.shilapi.xcertplay.ui.dash.DashPreviews.names.joinToString(", ")}",
+                        style = androidx.compose.ui.text.TextStyle(color = androidx.compose.ui.graphics.Color.White),
+                    )
+                }
+            }
+            return
+        }
+        if (menuOpen) return
+        dashNav.current?.let { route ->
+            com.shilapi.xcertplay.ui.dash.DashSurface {
+                com.shilapi.xcertplay.ui.dash.DashRouteContent(route, env)
+            }
         }
     }
 
@@ -3679,6 +3759,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 }
             }
             CarOverlays()
+            DashLayer()
         }
     }
 
@@ -5224,6 +5305,8 @@ class CarPlayHostActivity : ComponentActivity() {
         const val EXTRA_OBD_ADAPTER = "obd_adapter"
         const val EXTRA_OBD_SURVEY = "obd_survey"
         const val EXTRA_OBD_SETTINGS = "obd_settings"
+        const val EXTRA_DASH_PREVIEW = "dash_preview"
+        const val EXTRA_DASH_OPEN = "dash_open"
         private const val OBD_EXPORT_MAX_BYTES = 8L * 1024 * 1024
         private const val FORK_PREFS = "xcertplay_c3"
         private const val KEY_THEME = "theme"

@@ -121,13 +121,34 @@ object I18n {
         if (region.isNotEmpty()) add("$language-${region.uppercase(Locale.ROOT)}")
     }.distinct()
 
-    private fun readAsset(context: Context, tag: String): Map<String, String>? = try {
-        context.assets.open("$DIRECTORY/$tag.json").bufferedReader().use { parse(it.readText()) }
-    } catch (_: java.io.FileNotFoundException) {
-        null
-    } catch (error: Exception) {
-        Log.w(TAG, "could not read i18n/$tag.json", error)
-        null
+    /**
+     * `i18n/<tag>.json` plus every fragment in `i18n/<tag>/` (one file per screen group, so groups
+     * can add strings without touching the shared table), merged in file-name order.
+     */
+    private fun readAsset(context: Context, tag: String): Map<String, String>? {
+        val main = try {
+            context.assets.open("$DIRECTORY/$tag.json").bufferedReader().use { parse(it.readText()) }
+        } catch (_: java.io.FileNotFoundException) {
+            null
+        } catch (error: Exception) {
+            Log.w(TAG, "could not read i18n/$tag.json", error)
+            null
+        }
+        val fragments = runCatching { context.assets.list("$DIRECTORY/$tag").orEmpty().sorted() }.getOrDefault(emptyList())
+            .filter { it.endsWith(".json") }
+            .mapNotNull { name ->
+                try {
+                    context.assets.open("$DIRECTORY/$tag/$name").bufferedReader().use { parse(it.readText()) }
+                } catch (error: Exception) {
+                    Log.w(TAG, "could not read i18n/$tag/$name", error)
+                    null
+                }
+            }
+        if (main == null && fragments.isEmpty()) return null
+        return LinkedHashMap<String, String>().apply {
+            main?.let { putAll(it) }
+            fragments.forEach { putAll(it) }
+        }
     }
 
     private fun readFile(file: File): Map<String, String>? = try {
