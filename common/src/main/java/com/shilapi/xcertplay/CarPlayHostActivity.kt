@@ -74,6 +74,9 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -125,6 +128,9 @@ import com.shilapi.xcertplay.airplay.AirPlayPhysicalSizeMm
 import com.shilapi.xcertplay.airplay.CarPlayDisplayScale
 import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
 import com.shilapi.xcertplay.airplay.AirPlayViewArea
+import com.shilapi.xcertplay.ui.dash.strip.StripGeometry
+import com.shilapi.xcertplay.ui.dash.strip.StripSettings
+import com.shilapi.xcertplay.ui.dash.strip.StripSide
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
 import com.shilapi.xcertplay.airplay.AirPlayIcon
 import com.shilapi.xcertplay.airplay.AirPlaySafeArea
@@ -670,7 +676,49 @@ class CarPlayHostActivity : ComponentActivity() {
             obd = if (::carObd.isInitialized) carObd else null,
             stick = if (::stickSync.isInitialized) stickSync else null,
             tracks = if (::tripTracks.isInitialized) tripTracks else null,
+            strip = stripActions,
         )
+    }
+
+    /**
+     * The strip beside CarPlay (ui/dash/strip): its side and width in pixels while the active
+     * view area is the strip's, which leaves that column out of CarPlay's safe area; null otherwise.
+     */
+    private var stripPlacement by mutableStateOf<Pair<StripSide, Int>?>(null)
+
+    /** The strip's host callbacks: Siri, Marcar and its setting. */
+    private val stripActions = object : com.shilapi.xcertplay.ui.dash.strip.StripActions {
+        override fun visible(): Boolean = stripDrawn()
+
+        override fun siri() {
+            val session = activeAirPlaySession ?: return
+            airPlayCommandExecutor.execute {
+                try {
+                    session.invokeSiri()
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Could not invoke Siri from the strip", error)
+                }
+            }
+        }
+
+        override fun mark() {
+            if (::insightsHost.isInitialized) insightsHost.markEvent()
+        }
+
+        override fun setEnabled(on: Boolean) {
+            StripSettings.changeEnabled(on)
+            applyStripSetting()
+        }
+
+        override fun setSide(side: StripSide) {
+            StripSettings.changeSide(side)
+            applyStripSetting()
+        }
+
+        override fun openSettings() {
+            openSettingsMenu()
+            settingsCategory = SettingsCategory.DISPLAY
+        }
     }
     private var mediaWatch: BroadcastReceiver? = null
     /** The car panel over CarPlay or the home screen (CarPlay's car icon, or the home button). */
@@ -783,6 +831,8 @@ class CarPlayHostActivity : ComponentActivity() {
         IconVectors.preload(applicationContext.resources, HOME_SCREEN_ICONS)
         initializeSessionLog()
         I18n.init(this)
+        // Before the first view-area declaration, which depends on it.
+        StripSettings.load(this)
         themeChoice = ThemeChoice.entries.firstOrNull { it.key == forkPrefs.getString(KEY_THEME, null) } ?: ThemeChoice.AUTO
         AppTimeZone.note?.let { appendLog("time zone: $it") }
         darkMode = computeDarkMode(resources.configuration, log = true)
@@ -2100,6 +2150,10 @@ class CarPlayHostActivity : ComponentActivity() {
             currentHeight = size.height,
             savedSizes = AirPlayPersistence.loadSafeAreaSizes(this),
             scaleTenths = displayScaleTenths,
+            // Strip on: the strip's area of the current size is declared first (StripGeometry).
+            // Off declares exactly what was declared before the strip existed.
+            strip = StripSettings.wantedSide,
+            stripWidthPixels = StripGeometry.widthPx(size.width, size.height, resources.displayMetrics.density),
         ) { width, height -> AirPlayPersistence.loadSafeAreaRect(this, width, height) }
     }
 
@@ -2691,7 +2745,8 @@ class CarPlayHostActivity : ComponentActivity() {
         // Temporary overlays may shrink the current layout, but cannot expand it using another orientation.
         return size.width <= window.first && size.height <= window.second &&
             (size.width > size.height) == (window.first > window.second) &&
-            (areas.indexFor(size.width, size.height) == null || active.viewAreaIndex == areas.indexFor(size.width, size.height))
+            // baseIndex: the strip's area and the plain one of a size count as the same window.
+            (areas.indexFor(size.width, size.height) == null || areas.baseIndex(active.viewAreaIndex) == areas.indexFor(size.width, size.height))
     }
 
     /** Switches to a declared area; failure falls through to the renegotiation decision. */
@@ -2704,7 +2759,9 @@ class CarPlayHostActivity : ComponentActivity() {
         val turned = (size.width > size.height) != (currentWidth > currentHeight)
         if (turned && !areas.turnsWithScreen) return false
         val layout = currentDisplayLayout()
-        val target = areas.indexFor(size.width, size.height, layout.splitScreen, layout.portrait) ?: return false
+        val sized = areas.indexFor(size.width, size.height, layout.splitScreen, layout.portrait) ?: return false
+        // The strip's twin of that size when the strip is on and declared for it, else the plain area.
+        val target = areas.variant(sized, StripSettings.wantedSide) ?: areas.variant(sized, null) ?: sized
         if (!turned && target == current && !layout.splitScreen) return false
         if (!active.showViewArea(target)) return false
         appendLog(
@@ -2712,7 +2769,43 @@ class CarPlayHostActivity : ComponentActivity() {
                 "(${areas.areas[target].widthPixels}x${areas.areas[target].heightPixels})",
         )
         updateWebDisplayPreviews()
+        syncStripArea()
         return true
+    }
+
+    /** The strip follows the active view area: drawn exactly while the phone leaves its column free. */
+    private fun syncStripArea() {
+        val areas = viewAreas
+        val index = controller?.viewAreaIndex
+        val side = if (areas != null && index != null) areas.stripSide(index) else null
+        stripPlacement = if (areas != null && side != null) side to areas.stripWidthPixels else null
+    }
+
+    /** Whether the strip is on screen beside the CarPlay video (and alerts belong to it). */
+    private fun stripDrawn(): Boolean =
+        stripPlacement != null && mainStreamActive && !menuOpen && !safeAreaEditorActive &&
+            !carPanelOpen && dashPreview == null
+
+    /**
+     * Applies the strip setting to the running session: turning it off (or back on) switches to the
+     * other declared area of the same size, without reconnecting. A strip area the session did not
+     * declare (turned on, or another side) needs a new connection; the settings menu reconnects
+     * anyway, so this only restarts when changed from elsewhere.
+     */
+    private fun applyStripSetting() {
+        val areas = viewAreas
+        val active = controller
+        if (areas == null || active == null || active.isClosed() || menuOpen || handshakeResetInProgress) return
+        val current = active.viewAreaIndex
+        val wanted = StripSettings.wantedSide
+        val label = "Strip ${wanted?.name?.lowercase(Locale.ROOT) ?: "off"}"
+        val target = areas.variant(current, wanted)
+        when {
+            target == current -> Unit
+            target != null && active.showViewArea(target) -> appendLog("$label: view area $current -> $target")
+            else -> restartCarPlay("$label: reconnecting to declare its view area")
+        }
+        syncStripArea()
     }
 
     private fun recordDetectedMaximum(size: DisplaySize) {
@@ -3219,6 +3312,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     /** Re-derives what the overlay shows; the Compose layer reads the state set here. */
     private fun updateDebugOverlays() {
+        syncStripArea()
         if (SCREEN_TYPE_MAIN !in activeScreenStreamTypes) {
             mainHandler.removeCallbacks(revealMainStream)
             mainStreamReadyAt = 0L
@@ -3459,8 +3553,9 @@ class CarPlayHostActivity : ComponentActivity() {
                     settingsCategory = SettingsCategory.FUEL
                 },
             )
-        } else if (!menuOpen) {
+        } else if (!menuOpen && !stripDrawn()) {
             // Over CarPlay or the home screen only warnings and critical alerts; info waits for the panel.
+            // With the strip beside CarPlay they take the strip over instead (Faixa 4).
             insightsHost.alerts.firstOrNull { it.level != AlertLevel.INFO }?.let { alert ->
                 AlertCard(
                     alert,
@@ -3785,9 +3880,23 @@ class CarPlayHostActivity : ComponentActivity() {
                     Text(tr("ambient.action.back"))
                 }
             }
+            // Under the legacy overlays (refuel form and prompts), which may span the strip's column.
+            StripLayer()
             CarOverlays()
             DashLayer()
         }
+    }
+
+    /** The strip beside CarPlay, over the video column its view area leaves free (StripGeometry). */
+    @Composable
+    private fun StripLayer() {
+        val (side, widthPx) = stripPlacement ?: return
+        if (!stripDrawn()) return
+        com.shilapi.xcertplay.ui.dash.strip.StripRoutes.Overlay(
+            dashEnv, side, widthPx,
+            // The video frame sits inside the system bars (padForSystemBars); so does the strip.
+            Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+        )
     }
 
     /**
@@ -4849,9 +4958,41 @@ class CarPlayHostActivity : ComponentActivity() {
                 )
             }
         }
+        StripDisplaySettings()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             Spacer(Modifier.height(Space.s4))
             Banner(BannerKind.INFO, tr("settings.compat.title"), body = tr("settings.compat.hevc"))
+        }
+    }
+
+    /**
+     * The strip beside CarPlay: on/off and side. Saved at once; the menu's reconnect applies it.
+     * Off is the way back to full-screen CarPlay if the phone mishandles the strip's area.
+     */
+    @Composable
+    private fun StripDisplaySettings() {
+        val width = activeDisplaySize?.let { StripGeometry.widthPx(it.width, it.height, resources.displayMetrics.density) }
+            ?: StripGeometry.MOCKUP_WIDTH
+        val carPlayWidth = (activeDisplaySize?.width ?: 1024) - width
+        SectionHeader(tr("dash.strip.settings.section"))
+        SettingsGroup {
+            row {
+                SwitchRow(
+                    title = tr("dash.strip.settings.enabled"),
+                    support = tr("dash.strip.settings.enabled.support", "width" to carPlayWidth) + " " +
+                        tr("dash.strip.settings.applies"),
+                    checked = StripSettings.enabled,
+                    onCheckedChange = StripSettings::changeEnabled,
+                )
+            }
+            row {
+                SegmentedRow(
+                    title = tr("dash.strip.settings.side"),
+                    options = StripSide.entries.map { it to tr("dash.strip.settings.side.${it.name.lowercase(Locale.ROOT)}") },
+                    selected = StripSettings.side,
+                    onSelected = StripSettings::changeSide,
+                )
+            }
         }
     }
 
@@ -5392,10 +5533,18 @@ class CarPlayHostActivity : ComponentActivity() {
 /**
  * Collects the current size and every saved safe area size, or its swap, in the current orientation.
  * Areas share the display origin and fit inside its envelope; updateViewArea switches declared sizes.
+ *
+ * With the strip on, the current size is declared twice, the strip's area first (so it is the
+ * initial one, index 0, as the plain area was): same size, a safe area without the strip's
+ * column. Switching between the two is the live strip on/off. See [StripGeometry].
  */
 class CarPlayViewAreas private constructor(
     private val activitySizes: List<Pair<Int, Int>>,
     val areas: List<AirPlayViewArea>,
+    /** Strip side of each area; null for the plain areas. */
+    private val stripSides: List<StripSide?> = List(areas.size) { null },
+    /** Width of the strip's column in activity pixels; 0 without strip areas. */
+    val stripWidthPixels: Int = 0,
 ) {
     /** Envelope of all areas in negotiated display pixels. */
     val widthPixels: Int = areas.maxOf { it.widthPixels }
@@ -5430,9 +5579,21 @@ class CarPlayViewAreas private constructor(
     fun contains(width: Int, height: Int): Boolean =
         width <= activityWidthPixels && height <= activityHeightPixels
 
+    /** The strip's side when [index] is a strip area. */
+    fun stripSide(index: Int): StripSide? = stripSides.getOrNull(index)
+
+    /** The area of the same size as [index] with the strip on [side] (null: the plain one), if declared. */
+    fun variant(index: Int, side: StripSide?): Int? {
+        val size = activitySizes.getOrNull(index) ?: return null
+        return activitySizes.indices.firstOrNull { activitySizes[it] == size && stripSides[it] == side }
+    }
+
+    /** The first area declared for [index]'s size, the one [indexFor] answers for it. */
+    fun baseIndex(index: Int): Int = activitySizes.indexOf(activitySizes[index])
+
     override fun toString(): String = activitySizes.mapIndexed { index, (w, h) ->
         val area = areas[index]
-        "$index:${w}x$h->${area.widthPixels}x${area.heightPixels}"
+        "$index:${w}x$h->${area.widthPixels}x${area.heightPixels}" + (stripSides[index]?.let { "+strip-${it.name.lowercase()}" } ?: "")
     }.joinToString(prefix = "[", postfix = "] envelope=${widthPixels}x$heightPixels")
 
     companion object {
@@ -5441,6 +5602,9 @@ class CarPlayViewAreas private constructor(
             currentHeight: Int,
             savedSizes: List<Pair<Int, Int>>,
             scaleTenths: Int,
+            /** Declares the strip's area for the current size first; null declares exactly the plain areas. */
+            strip: StripSide? = null,
+            stripWidthPixels: Int = 0,
             safeArea: (width: Int, height: Int) -> SafeAreaRect?,
         ): CarPlayViewAreas {
             require(currentWidth > 0 && currentHeight > 0) { "Activity dimensions must be positive" }
@@ -5472,7 +5636,23 @@ class CarPlayViewAreas private constructor(
                     ),
                 )
             }
-            return CarPlayViewAreas(declared, areas)
+            val stripRect = strip?.let {
+                StripGeometry.safeRect(currentWidth, currentHeight, it, stripWidthPixels, safeArea(currentWidth, currentHeight))
+            }
+            if (strip == null || stripRect == null) return CarPlayViewAreas(declared, areas)
+            // Same size as the plain area; only the safe area leaves the strip's column out, and
+            // nothing is drawn there, so the video under the strip is black.
+            val plain = areas[0]
+            val stripArea = plain.copy(
+                safeArea = AirPlaySafeArea.toInsets(stripRect, currentWidth, currentHeight, plain.widthPixels, plain.heightPixels),
+                drawOutsideSafeArea = false,
+            )
+            return CarPlayViewAreas(
+                listOf(declared[0]) + declared,
+                listOf(stripArea) + areas,
+                listOf<StripSide?>(strip) + List(areas.size) { null },
+                stripWidthPixels,
+            )
         }
     }
 }

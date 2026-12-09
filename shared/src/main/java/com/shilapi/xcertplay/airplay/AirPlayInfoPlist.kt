@@ -189,7 +189,7 @@ object AirPlayInfoPlist {
                 "heightPixels" to (area.heightPixels - safe.top - safe.bottom),
                 "originXPixels" to safe.left,
                 "originYPixels" to safe.top,
-                "drawUIOutsideSafeArea" to (display.safeAreaDrawOutside ?: true),
+                "drawUIOutsideSafeArea" to (area.drawOutsideSafeArea ?: display.safeAreaDrawOutside ?: true),
             ),
         )
     }
