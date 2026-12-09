@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.shilapi.xcertplay.car.CarInsightsHost
 import com.shilapi.xcertplay.car.CarObdController
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.obd.ObdPids
@@ -51,6 +52,8 @@ fun CarPanel(
     adapterChosen: Boolean,
     live: List<ObdReading>,
     snapshot: InsightSnapshot?,
+    /** One sample a second from the OBD monitor; feeds the live charts. */
+    history: List<CarInsightsHost.MetricSample>,
     onClose: () -> Unit,
     onRefuel: () -> Unit,
     onDismissAlert: (CarAlert) -> Unit,
@@ -98,6 +101,7 @@ fun CarPanel(
                 FuelCard(snapshot?.fuel, Modifier.weight(1f))
             }
             MaintenanceLine(snapshot)
+            LiveCharts(history, Modifier.fillMaxWidth())
         }
     }
     }

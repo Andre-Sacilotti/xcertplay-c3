@@ -3330,6 +3330,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 adapterChosen = carObd.adapter != null,
                 live = carObd.live,
                 snapshot = snapshot,
+                history = insightsHost.chartHistory,
                 onClose = { carPanelOpen = false },
                 onRefuel = { refuelFormOpen = true },
                 onDismissAlert = { insightsHost.dismiss(it.key) },

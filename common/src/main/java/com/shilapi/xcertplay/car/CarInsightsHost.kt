@@ -42,6 +42,18 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
     var snapshot by mutableStateOf<InsightSnapshot?>(null)
         private set
 
+    /** One second of live values for the charts. */
+    data class MetricSample(val atMillis: Long, val values: Map<Int, Float>)
+
+    private val latestValues = java.util.concurrent.ConcurrentHashMap<Int, Float>()
+    private val history = ArrayDeque<MetricSample>()
+    private val historyLock = Any()
+    @Volatile private var lastHistoryMillis = 0L
+
+    /** The last [HISTORY_CAPACITY] seconds of live readings, oldest first; feeds the charts. */
+    var chartHistory by mutableStateOf<List<MetricSample>>(emptyList())
+        private set
+
     /** Active alerts only, so the banner over CarPlay recomposes when they change, not every second. */
     var alerts by mutableStateOf<List<CarAlert>>(emptyList())
         private set
@@ -60,6 +72,10 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
                 runCatching { insights.restore(file.readText(), now) }
                     .onFailure { log("insight: restore failed: $it") }
             }
+            if (insights.migrateLegacyCoolantThresholds()) {
+                log("insight: coolant thresholds updated to the measured fan: warn 108, critical 112, fan 106 °C")
+                save()
+            }
             publish(now)
         }
         worker.scheduleWithFixedDelay({ tick() }, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS)
@@ -67,6 +83,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
 
     override fun onReading(reading: ObdReading, atMillis: Long) {
         live = true
+        reading.value?.let { latestValues[reading.pid] = it.toFloat() }
         insights.onReading(reading, atMillis)
         dirty = true
     }
@@ -137,6 +154,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
                 lastInsightTickMillis = now
                 insights.onTick(now)
             }
+            if (live) sampleHistory(now)
             if (live || now - lastPublishMillis >= IDLE_PUBLISH_MILLIS) publish(now)
             if (dirty && now - lastSaveMillis >= SAVE_MILLIS) save()
         } catch (e: Throwable) {
@@ -169,6 +187,19 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         if (now - lastThrottledLog < 60_000L) return
         lastThrottledLog = now
         log(message)
+    }
+
+    /** One sample a second, so a chart of the last [HISTORY_CAPACITY] seconds stays small. */
+    private fun sampleHistory(now: Long) {
+        if (now - lastHistoryMillis < HISTORY_STEP_MILLIS) return
+        lastHistoryMillis = now
+        val sample = MetricSample(now, HashMap(latestValues))
+        val copy = synchronized(historyLock) {
+            history.addLast(sample)
+            while (history.size > HISTORY_CAPACITY) history.removeFirst()
+            ArrayList(history)
+        }
+        main.post { chartHistory = copy }
     }
 
     private fun publish(now: Long) {
@@ -215,6 +246,10 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         private const val TICK_MILLIS = 1_000L
         private const val SAVE_MILLIS = 30_000L
         private const val INSIGHT_TICK_MILLIS = 10_000L
+        private const val HISTORY_STEP_MILLIS = 1_000L
+
+        /** 10 minutes, the window the charts show. */
+        private const val HISTORY_CAPACITY = 600
         private const val IDLE_PUBLISH_MILLIS = 15_000L
     }
 }

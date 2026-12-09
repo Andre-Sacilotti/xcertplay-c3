@@ -482,5 +482,9 @@
   "stick.update.later": "Not now",
   "stick.update.failed": "Couldn't open the installer: {error}",
   "stick.copied": "Data saved to the USB stick. You can remove it.",
-  "stick.copy_failed": "Couldn't save to the USB stick: {error}"
+  "stick.copy_failed": "Couldn't save to the USB stick: {error}",
+  "car.charts.title": "Live charts",
+  "car.charts.window": "last 10 min",
+  "car.charts.logged": "Every reading is also recorded as CSV and copied to the stick in xcertplay-logs/obd/.",
+  "car.charts.empty": "No history yet: the charts appear once OBD is connected."
 }

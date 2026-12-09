@@ -13,8 +13,20 @@ import org.junit.Test
 class AlertsTest {
     private val battery = ObdPids.BATTERY_VOLTAGE
 
+    /**
+     * The coolant tests pin the thresholds they were written against, so they test the alert
+     * logic and not the defaults (which follow the measured fan: 108/112/106).
+     */
+    private fun feedWithPinnedCoolant() = Feed(
+        CarInsights(
+            InsightSettings(
+                thresholds = AlertThresholds(coolantWarnC = 105.0, coolantCriticalC = 110.0, fanSuspectC = 103.0),
+            ),
+        ),
+    )
+
     @Test fun coolantWarningNeedsTenSecondsAndClearsThreeDegreesLower() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         feed.drive(5, kmh = 40.0, extra = mapOf(COOLANT to 105.0))
         feed.read(COOLANT, 104.9) // breaks the run
         feed.drive(10, kmh = 40.0, extra = mapOf(COOLANT to 106.0))
@@ -34,7 +46,7 @@ class AlertsTest {
     }
 
     @Test fun criticalHidesTheWarningAndClearsBelowCriticalMinusThree() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         feed.drive(12, kmh = 0.0, rpm = 850.0, extra = mapOf(COOLANT to 111.0))
         // Both are active; only the critical one was announced and is shown.
         val critical = feed.raised().single()
@@ -51,7 +63,7 @@ class AlertsTest {
     }
 
     @Test fun fanSuspectNeedsAMinuteStoppedAndHot() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         feed.drive(50, kmh = 0.0, rpm = 850.0, extra = mapOf(COOLANT to 104.0))
         // Moving off resets it: the air stream cools the radiator.
         feed.drive(5, kmh = 20.0, extra = mapOf(COOLANT to 104.0))
@@ -70,7 +82,7 @@ class AlertsTest {
     }
 
     @Test fun fanSuspectNeedsTheEngineRunning() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         // Ignition on, engine off after a hot drive: the coolant reads high, the fan may be running on.
         repeat(90) {
             feed.read(RPM, 0.0)
@@ -281,7 +293,7 @@ class AlertsTest {
     }
 
     @Test fun dismissHidesForThirtyMinutesOrUntilRaisedAgain() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         feed.drive(11, kmh = 40.0, extra = mapOf(COOLANT to 106.0))
         feed.insights.dismiss("COOLANT_HIGH", feed.now)
         assertEquals(emptyList<String>(), feed.alertKeys())

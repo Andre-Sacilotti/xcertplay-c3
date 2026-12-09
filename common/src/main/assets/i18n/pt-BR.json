@@ -480,5 +480,9 @@
   "stick.update.later": "Agora não",
   "stick.update.failed": "Não deu para abrir o instalador: {error}",
   "stick.copied": "Dados salvos no pendrive. Pode tirar.",
-  "stick.copy_failed": "Não deu para salvar no pendrive: {error}"
+  "stick.copy_failed": "Não deu para salvar no pendrive: {error}",
+  "car.charts.title": "Gráficos ao vivo",
+  "car.charts.window": "últimos 10 min",
+  "car.charts.logged": "Cada leitura também é gravada em CSV e vai para o pendrive em xcertplay-logs/obd/.",
+  "car.charts.empty": "Sem histórico ainda: os gráficos aparecem quando o OBD estiver conectado."
 }

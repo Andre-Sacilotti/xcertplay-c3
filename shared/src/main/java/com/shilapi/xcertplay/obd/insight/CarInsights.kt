@@ -26,10 +26,10 @@ data class VehicleSpec(
 )
 
 data class AlertThresholds(
-    val coolantWarnC: Double = 105.0,
-    val coolantCriticalC: Double = 110.0,
+    val coolantWarnC: Double = 108.0,
+    val coolantCriticalC: Double = 112.0,
     /** Stopped with the engine running at or above this: the radiator fan may not be switching on. */
-    val fanSuspectC: Double = 103.0,
+    val fanSuspectC: Double = 106.0,
     /** Engine running, battery below this: the alternator is not charging. */
     val chargingLowVolts: Double = 12.8,
     val chargingHighVolts: Double = 15.0,
@@ -229,6 +229,26 @@ class CarInsights(settings: InsightSettings = InsightSettings()) {
     fun markMaintenanceDone(id: String, atKm: Double?, atMillis: Long): Unit = update { it.markMaintenanceDone(id, atKm, atMillis) }
     fun updateMaintenanceItem(item: MaintenanceItem): Unit = update { it.updateMaintenanceItem(item) }
     fun updateSettings(settings: InsightSettings): Unit = update { it.updateSettings(settings) }
+
+    /**
+     * The first build shipped coolant thresholds from before this car's fan was measured
+     * (warning 105, critical 110, fan 103). The C3's fan starts at 104-105 °C, so those fired in
+     * normal traffic. Moves exactly those three values to the measured ones; any other setting,
+     * including one the user changed, is left alone. Returns true when it changed something.
+     */
+    fun migrateLegacyCoolantThresholds(): Boolean {
+        val current = settings
+        val thresholds = current.thresholds
+        if (thresholds.coolantWarnC != 105.0 || thresholds.coolantCriticalC != 110.0 || thresholds.fanSuspectC != 103.0) {
+            return false
+        }
+        updateSettings(
+            current.copy(
+                thresholds = thresholds.copy(coolantWarnC = 108.0, coolantCriticalC = 112.0, fanSuspectC = 106.0),
+            ),
+        )
+        return true
+    }
 
     /** Hides an alert until it clears and is raised again, or for 30 minutes. */
     fun dismiss(alertKey: String, atMillis: Long): Unit = update { it.dismiss(alertKey, atMillis) }
