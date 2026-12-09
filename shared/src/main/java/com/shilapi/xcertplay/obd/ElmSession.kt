@@ -92,6 +92,12 @@ class ElmSession(
         return ElmReply(text, lines, error, elapsed, raw)
     }
 
+    /**
+     * Runs [block] with the adapter to itself: other threads' [command]s wait until it returns.
+     * For sequences that change adapter settings (headers) and must not interleave with polling.
+     */
+    fun <T> exclusive(block: () -> T): T = synchronized(commandLock) { block() }
+
     /** Closes both streams, which is what unblocks the reader on sockets and SPP. */
     override fun close() {
         if (closed) return

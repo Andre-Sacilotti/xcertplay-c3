@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.shilapi.xcertplay.AirPlayPersistence
 import com.shilapi.xcertplay.obd.DtcReport
+import com.shilapi.xcertplay.obd.EcuIdentification
+import com.shilapi.xcertplay.obd.EcuIdentity
 import com.shilapi.xcertplay.obd.ElmSession
 import com.shilapi.xcertplay.obd.ElmSimulator
 import com.shilapi.xcertplay.obd.ElmSimulatorServer
@@ -70,6 +72,17 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
 
     /** Latest rpm and the [SystemClock.elapsedRealtime] it was read at. */
     @Volatile var latestRpm: Pair<Double, Long>? = null
+        private set
+
+    /**
+     * The engine computer's identification (maker, part and software numbers), from the last
+     * read; the full text is in [ecuIdentityFile]. Null until the first read.
+     */
+    var ecuIdentity by mutableStateOf<EcuIdentity?>(null)
+        private set
+
+    /** The last identification report as saved, kept across restarts; null when never read. */
+    var ecuIdentityReport by mutableStateOf(runCatching { ecuIdentityFile(context).takeIf { it.isFile }?.readText() }.getOrNull())
         private set
 
     /** A code read or a clear is running, for a spinner on the Diagnóstico screen. */
@@ -183,6 +196,64 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         surveyRequested = true
         if (looping) synchronized(lock) { lock.notifyAll() } else connect()
     }
+
+    /**
+     * Reads the engine computer's identification (read-only KWP requests, see [EcuIdentification])
+     * when live and parked. Runs by itself once per app version; this asks for it again.
+     */
+    fun requestEcuIdentity() = scheduleEcuIdentity(auto = false)
+
+    private fun scheduleEcuIdentity(auto: Boolean) {
+        if (liveClient == null) return
+        if (auto) {
+            val previous = ecuIdentityReport
+            if (previous != null && previous.lineSequence().any { it.startsWith("app=${appVersion()} ") }) return
+        }
+        runCatching { diagnosticsWorker.execute { readEcuIdentity(if (auto) "connect" else "requested") } }
+    }
+
+    /** On [diagnosticsWorker]. */
+    private fun readEcuIdentity(reason: String) {
+        val client = liveClient ?: return
+        val speed = latestSpeed
+        if (speed != null && SystemClock.elapsedRealtime() - speed.second <= RPM_FRESH_MILLIS && speed.first > 0.0) {
+            log("obd: ecu id ($reason): skipped, the car is moving")
+            return
+        }
+        main.post { diagnosticsBusy = true }
+        try {
+            log("obd: ecu id ($reason): reading the engine computer's identification (read-only)")
+            val result = EcuIdentification.read(client, System.currentTimeMillis())
+            val report = result.identity.report(appVersion())
+            log("obd: ecu id report:\n$report")
+            runCatching {
+                val file = ecuIdentityFile(appContext)
+                file.parentFile?.mkdirs()
+                file.writeText(report)
+            }.onFailure { log("obd: ecu id: not saved: $it") }
+            main.post {
+                ecuIdentity = result.identity
+                ecuIdentityReport = report
+            }
+            if (result.restoreFailed) {
+                // Polling would read with the wrong framing: reopen the link, which starts with ATZ.
+                log("obd: ecu id: adapter not restored; reconnecting")
+                activeLink?.let { runCatching { it.close() } }
+            }
+        } catch (e: IOException) {
+            log("obd: ecu id ($reason): link lost: ${e.message}")
+        } catch (e: RuntimeException) {
+            log("obd: ecu id ($reason) failed: $e")
+        } finally {
+            main.post { diagnosticsBusy = false }
+        }
+    }
+
+    private fun appVersion(): String = runCatching {
+        val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        @Suppress("DEPRECATION")
+        "${info.versionName}(${info.versionCode})"
+    }.getOrDefault("?")
 
     /** Reads the codes, readiness and freeze frame again, when live; the result goes to [Observer.onDiagnostics]. */
     fun requestDiagnostics() = scheduleDiagnostics("requested")
@@ -325,6 +396,7 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                     lastMonitorByte = null
                     liveClient = client
                     scheduleDiagnostics("connect")
+                    scheduleEcuIdentity(auto = true)
                     synchronized(lock) {
                         while (current(token) && linkError == null && !surveyRequested) lock.wait(SUMMARY_PERIOD_MILLIS)
                     }
@@ -467,6 +539,9 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
 
         /** Display and summary order: what a driver cares about first; -1 is the battery voltage. */
         private val LIVE_ORDER = listOf(0x05, -1, 0x0C, 0x0D, 0x04, 0x0B, 0x11, 0x0F, 0x0E, 0x06, 0x07, 0x2F, 0x33, 0x46, 0x01)
+
+        /** The engine computer's identification report; also copied to the stick's backup folder. */
+        fun ecuIdentityFile(context: Context): File = File(context.applicationContext.filesDir, "central-do-motor.txt")
 
         fun recordingsDirectory(context: Context): File =
             File(context.getExternalFilesDir(null) ?: context.filesDir, "obd")

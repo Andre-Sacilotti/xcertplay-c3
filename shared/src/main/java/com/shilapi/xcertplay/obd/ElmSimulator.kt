@@ -96,6 +96,8 @@ class ElmSimulator(
     private var linefeeds = false
     private var spaces = true
     private var headers = false
+    /** ATSH: the K-line header requests go out with; the target byte decides who answers. */
+    private var header = FUNCTIONAL_HEADER
     private var protocol = "0"
     private var connected = false
     private var lastCommand = ""
@@ -172,6 +174,10 @@ class ElmSimulator(
             command == "L0" || command == "L1" -> ok.also { linefeeds = command == "L1" }
             command == "S0" || command == "S1" -> ok.also { spaces = command == "S1" }
             command == "H0" || command == "H1" -> ok.also { headers = command == "H1" }
+            command.startsWith("SH") -> {
+                val bytes = ElmParser.hexBytes(command.substring(2))
+                if (bytes == null || bytes.size !in 2..4) listOf("?") else ok.also { header = bytes }
+            }
             command == "AT0" || command == "AT1" || command == "AT2" -> ok
             command.startsWith("SP") || command.startsWith("TP") -> {
                 val value = command.substring(2).removePrefix("A")
@@ -270,8 +276,25 @@ class ElmSimulator(
                 intArrayOf(0x44)
             }
             0x09 -> if (car.mode09 && request.size == 2) vehicleInfo(request[1]) else null
+            0x1A, 0x21 -> if (can || request.size != 2) null else identification(request[0], request[1])
             else -> null
         }
+    }
+
+    /**
+     * KWP2000 identification of the C3's engine computer (synthetic numbers): only when addressed
+     * physically (ATSH 81 11 F1); the OBD functional address gets "service not supported".
+     */
+    private fun identification(service: Int, option: Int): IntArray {
+        if (header.size < 2 || header[1] != KWP_ECU_ADDRESS) return intArrayOf(0x7F, service, 0x11)
+        val text: String = when (service to option) {
+            0x1A to 0x80 -> "SIM0261S00000\u0001\u0002SIM1037000000"
+            0x1A to 0x91 -> "SIMHW00000"
+            0x1A to 0x94 -> "SIMSW00000"
+            0x21 to 0x80 -> "96SIM00000\u0000\u0001SIMSUPPLIER"
+            else -> return intArrayOf(0x7F, service, 0x12)
+        }
+        return intArrayOf(service + 0x40, option) + text.map { it.code }.toIntArray()
     }
 
     private fun tcmReply(request: IntArray): IntArray? {
@@ -601,6 +624,7 @@ class ElmSimulator(
         linefeeds = false
         spaces = true
         headers = false
+        header = FUNCTIONAL_HEADER
         connected = false
     }
 
@@ -652,6 +676,7 @@ class ElmSimulator(
         const val CLOSED_THROTTLE = 14.5
         const val BAROMETRIC_KPA = 93.0
         const val KWP_ECU_ADDRESS = 0x11
+        val FUNCTIONAL_HEADER = intArrayOf(0xC1, 0x33, 0xF1)
         const val CAN_ECU_ID = 0x7E8
         const val CAN_PADDING = 0xAA
         const val VIN = "TESTVEH0123456789"
