@@ -41,6 +41,11 @@ class UsbStickSync(
     private val report: () -> File? = { null },
     /** Car data copied to `backup/` on the stick at each sync, replacing the previous copy. */
     private val backup: () -> List<File> = { emptyList() },
+    /**
+     * More folders of files, by their folder name on the stick (`marcas`, `viagens`), copied like
+     * the OBD recordings: a file already there with the same size is skipped.
+     */
+    private val folders: () -> Map<String, List<File>> = { emptyMap() },
     /** On the main thread after each copy: true when it worked, with a short description. */
     private val onCopied: (ok: Boolean, text: String) -> Unit = { _, _ -> },
 ) {
@@ -160,21 +165,17 @@ class UsbStickSync(
             open(logDoc).use { writeLog(it) }
             val reportCopied = copyReport(tree, folder)
             val backedUp = copyBackup(tree, folder)
-            val obdFolder = childDirectory(tree, folder, "obd")
-            val existing = children(tree, obdFolder).associateBy { it.name }
-            var copied = 0
-            for (file in recordings()) {
-                val old = existing[file.name]
-                if (old != null && old.size == file.length()) continue
-                // A recording still being written grows; replace the older copy.
-                old?.let { delete(it.uri) }
-                val doc = createFile(obdFolder, "text/csv", file.name)
-                open(doc).use { out -> FileInputStream(file).use { it.copyTo(out) } }
-                copied++
+            val copied = copyFolder(tree, folder, "obd", recordings())
+            val extra = folders().entries.mapNotNull { (name, files) ->
+                if (files.isEmpty()) return@mapNotNull null
+                val count = runCatching { copyFolder(tree, folder, name, files) }
+                    .onFailure { log("usb stick: copying $name failed: $it") }
+                    .getOrDefault(0)
+                "$count $name"
             }
             pruneLogs(tree, folder)
             "xcertplay-$stamp.txt" + (if (reportCopied) " + carro.txt" else "") + " + $copied OBD" +
-                if (backedUp > 0) " + backup" else ""
+                (if (backedUp > 0) " + backup" else "") + extra.joinToString("") { " + $it" }
         }
         val text = result.fold(
             onSuccess = { "ok $stamp: $it" },
@@ -189,6 +190,24 @@ class UsbStickSync(
             busy = false
             onCopied(result.isSuccess, text)
         }
+    }
+
+    /** Copies [files] into the stick folder [name], skipping copies of the same size; returns how many it wrote. */
+    private fun copyFolder(tree: Uri, folder: Uri, name: String, files: List<File>): Int {
+        val target = childDirectory(tree, folder, name)
+        val existing = children(tree, target).associateBy { it.name }
+        var copied = 0
+        for (file in files) {
+            if (!file.isFile) continue
+            val old = existing[file.name]
+            if (old != null && old.size == file.length()) continue
+            // A file still being written grows; replace the older copy.
+            old?.let { delete(it.uri) }
+            val doc = createFile(target, "text/csv", file.name)
+            open(doc).use { out -> FileInputStream(file).use { it.copyTo(out) } }
+            copied++
+        }
+        return copied
     }
 
     /**

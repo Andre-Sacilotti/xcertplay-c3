@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.obd.insight
 
+import com.shilapi.xcertplay.obd.DtcReport
 import com.shilapi.xcertplay.obd.ObdReading
 
 /*
@@ -38,6 +39,11 @@ data class AlertThresholds(
     /** Lowest voltage while cranking below this: the battery is struggling to start the car. */
     val crankLowVolts: Double = 9.6,
     val lowFuelLiters: Double = 7.0,
+    /**
+     * Engine running above 1200 rpm, battery below this: [AlertKind.CHARGING_LOW] becomes
+     * critical (the car is running on the battery alone and will stop when it is flat).
+     */
+    val chargingCriticalVolts: Double = 12.3,
 )
 
 data class InsightSettings(
@@ -47,11 +53,16 @@ data class InsightSettings(
     val speedCorrection: Double = 1.0,
     /** Multiplies the estimated fuel use; refined from full-tank to full-tank refuels. */
     val fuelCalibration: Double = 1.0,
+    /** [AlertKind.DRIVING_BREAK] after two hours of driving without a 15-minute stop. */
+    val breakReminder: Boolean = true,
 )
 
 enum class AlertKind {
     COOLANT_HIGH, COOLANT_CRITICAL, FAN_SUSPECT, CHARGING_LOW, CHARGING_HIGH, BATTERY_WEAK,
     CRANK_WEAK, CHECK_ENGINE, LOW_FUEL, MAINTENANCE_DUE,
+
+    /** Info: two hours of driving without a 15-minute stop ([InsightSettings.breakReminder]). */
+    DRIVING_BREAK,
 }
 
 enum class AlertLevel { INFO, WARNING, CRITICAL }
@@ -66,7 +77,12 @@ data class CarAlert(
     val key: String = kind.name,
 )
 
-/** A finished or in-progress trip. Fuel and cost are null when the car lacks the inputs or no price is known. */
+/**
+ * A finished or in-progress trip. Fuel and cost are null when the car lacks the inputs or no price is known.
+ *
+ * The fields from [engineBrakeKm] on were added later: they are null on trips saved by earlier
+ * versions, and always set (fuel ones when fuel is known) on trips recorded since.
+ */
 data class TripSummary(
     val startMillis: Long,
     val endMillis: Long,
@@ -82,11 +98,41 @@ data class TripSummary(
     val maxVolts: Double?,
     val fuel: FuelType?,
     val costReais: Double?,
+    /**
+     * Distance with the injectors cut while the engine braked: PID 03 reporting the deceleration
+     * fuel cut, or the fuel model at ~0 L/h while moving.
+     */
+    val engineBrakeKm: Double? = null,
+    /** Fuel burnt with the engine running and the car stopped; calibrated like [fuelLiters]. */
+    val idleFuelLiters: Double? = null,
+    /** Episodes of slowing down by 12 km/h or more per second. */
+    val hardBrakes: Int? = null,
+    /** Episodes of speeding up by 12 km/h or more per second. */
+    val hardAccels: Int? = null,
+    /** Episodes of rpm above 3000 or load above 80 % with the coolant below 60 °C. */
+    val coldEngineRevs: Int? = null,
+    /** Whole minutes from the start to the first [coldEngineRevs] episode; null when there was none. */
+    val firstColdRevMinute: Int? = null,
+    val maxRpm: Double? = null,
+    /**
+     * 0–100, higher is gentler. Starts at 100 and loses, each part capped:
+     * - idle: 50 × (idle share − 0.15), idle share = idle / (idle + moving) time, at most 25;
+     * - hard events: 4 per hard brake or acceleration per 10 km (trips under 10 km count as
+     *   10 km), at most 30;
+     * - cold engine: 7 per [coldEngineRevs] episode, at most 20;
+     * - speed: 40 × the share of moving time above 110 km/h, at most 20.
+     * Clamped to 0–100 and rounded.
+     */
+    val ecoScore: Int? = null,
 ) {
     val durationMillis: Long get() = endMillis - startMillis
     /** Distance over moving time. */
     val averageSpeedKmh: Double? get() = if (movingMillis > 0) distanceKm / (movingMillis / 3_600_000.0) else null
     val kmPerLiter: Double? get() = fuelLiters?.takeIf { it > 0.05 }?.let { distanceKm / it }
+    /** The price per litre behind [costReais]. */
+    val pricePerLiter: Double? get() = costReais?.let { cost -> fuelLiters?.takeIf { it > 0 }?.let { cost / it } }
+    /** What the fuel burnt standing still cost. */
+    val idleCostReais: Double? get() = idleFuelLiters?.let { idle -> pricePerLiter?.let { idle * it } }
 }
 
 data class Refuel(
@@ -99,6 +145,8 @@ data class Refuel(
     val fullTank: Boolean,
     /** Price per litre of the other fuel at the same station, for the etanol vs gasolina comparison. */
     val otherFuelPricePerLiter: Double? = null,
+    /** Fuel station name, when the UI knows or asked it. */
+    val station: String? = null,
 ) {
     val pricePerLiter: Double get() = if (liters > 0) totalReais / liters else 0.0
 }
@@ -110,6 +158,8 @@ data class MaintenanceItem(
     val intervalMonths: Int?,
     val lastDoneKm: Double?,
     val lastDoneMillis: Long?,
+    /** A time interval in days, for checks shorter than a month (tyre pressure); with [intervalMonths] the sooner wins. */
+    val intervalDays: Int? = null,
 )
 
 data class MaintenanceStatus(
@@ -118,9 +168,17 @@ data class MaintenanceStatus(
     val remainingKm: Double?,
     val remainingDays: Int?,
     val due: Boolean,
-    /** Within 500 km or 15 days of being due. */
+    /** Within 500 km or 15 days of being due (a quarter of the interval for items checked every few days). */
     val soon: Boolean,
+    /** Whole days since it was last done; null when never. */
+    val daysSinceDone: Int? = null,
 )
+
+/**
+ * What a value usually is on this car, learned from its own readings: about the 5th and 95th
+ * percentile over [hours] of data.
+ */
+data class LearnedRange(val hours: Double, val lowC: Double, val highC: Double)
 
 /** [known] is false until the first full-tank refuel: before that the level is a guess. */
 data class TankEstimate(
@@ -176,6 +234,22 @@ data class InsightSnapshot(
     val restingVolts: Double?,
     /** The car reports PID 2F, so refuels can be detected; otherwise the user registers them. */
     val fuelLevelPercent: Double?,
+    /** Full tank to full tank, newest first. */
+    val tanks: List<TankInterval> = emptyList(),
+    /** Measured km/L per fuel, the etanol/gasolina ratio and the break-even etanol price. */
+    val efficiency: FuelEfficiency = FuelEfficiency(),
+    /** This calendar week (Monday to now, local time), the trip in progress included. */
+    val week: PeriodTotals? = null,
+    /** Fuel bought per month over the last six months. */
+    val spending: SpendSummary? = null,
+    /** Total time with the engine running since the app started counting. */
+    val engineHours: Double = 0.0,
+    /** Usual coolant range with the engine warm (above 70 °C); null until about 2 h of data. */
+    val coolantLearned: LearnedRange? = null,
+    /** The last full code read (codes, lamp, readiness, freeze frame); null before the first. */
+    val diagnostics: DtcReport? = null,
+    /** Start of the current stretch of driving without a 15-minute stop; null when none. */
+    val drivingSinceMillis: Long? = null,
 )
 
 sealed interface InsightEvent {
@@ -219,6 +293,12 @@ class CarInsights(settings: InsightSettings = InsightSettings()) {
 
     /** Stored codes from a survey or a periodic read, and the check-engine lamp. */
     fun onDtcs(codes: List<String>, milOn: Boolean, atMillis: Long): Unit = update { it.onDtcs(codes, milOn, atMillis) }
+
+    /**
+     * A full code read (see [com.shilapi.xcertplay.obd.ObdDiagnostics]): kept for the
+     * Diagnóstico screen and saved; its confirmed codes and lamp drive [AlertKind.CHECK_ENGINE].
+     */
+    fun onDiagnostics(report: DtcReport): Unit = update { it.onDiagnostics(report) }
 
     fun addRefuel(refuel: Refuel): Unit = update { it.addRefuel(refuel) }
     fun deleteRefuel(atMillis: Long): Unit = update { it.deleteRefuel(atMillis) }

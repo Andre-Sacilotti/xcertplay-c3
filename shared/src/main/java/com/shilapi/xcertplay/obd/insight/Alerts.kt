@@ -91,10 +91,23 @@ internal object AlertTexts {
         atMillis,
     )
 
-    fun chargingLow(volts: Double, atMillis: Long) = CarAlert(
-        AlertKind.CHARGING_LOW, AlertLevel.WARNING, "Bateria não está carregando",
-        "Bateria em ${volts(volts)} com o motor ligado: o alternador pode não estar carregando.",
-        atMillis,
+    /** [critical]: low enough with the engine well above idle that the car runs on the battery alone. */
+    fun chargingLow(volts: Double, atMillis: Long, critical: Boolean = false) = if (critical) {
+        CarAlert(
+            AlertKind.CHARGING_LOW, AlertLevel.CRITICAL, "Bateria não está carregando",
+            "Bateria em ${volts(volts)} com o motor acelerado: o alternador não está carregando. Desligue o ar e os faróis altos e vá para uma oficina sem desligar o motor.",
+            atMillis,
+        )
+    } else {
+        CarAlert(
+            AlertKind.CHARGING_LOW, AlertLevel.WARNING, "Bateria não está carregando",
+            "Bateria em ${volts(volts)} com o motor ligado: o alternador pode não estar carregando.",
+            atMillis,
+        )
+    }
+
+    fun drivingBreak(atMillis: Long) = CarAlert(
+        AlertKind.DRIVING_BREAK, AlertLevel.INFO, "Pausa", "Duas horas dirigindo. Que tal uma pausa?", atMillis,
     )
 
     fun chargingHigh(volts: Double, atMillis: Long) = CarAlert(
@@ -126,7 +139,9 @@ internal object AlertTexts {
             }
             codes.isEmpty() -> "A luz de injeção acendeu: leia os códigos de falha ou leve o carro a uma oficina."
             else -> {
-                val list = (if (codes.size == 1) "o código " else "os códigos ") + codes.joinToString(", ")
+                val list = (if (codes.size == 1) "o código " else "os códigos ") + codes.joinToString(", ") { code ->
+                    DtcCatalog.title(code)?.let { "$code (${it.replaceFirstChar(Char::lowercaseChar)})" } ?: code
+                }
                 if (milOn) {
                     "A central do motor acendeu a luz de injeção com $list: leve o carro a uma oficina para diagnóstico."
                 } else {

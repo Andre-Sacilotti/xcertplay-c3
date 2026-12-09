@@ -211,6 +211,8 @@ import java.util.concurrent.Executors
 import com.shilapi.xcertplay.car.CarAlertSound
 import com.shilapi.xcertplay.car.CarInsightsHost
 import com.shilapi.xcertplay.car.ObdVehicleDataEntry
+import com.shilapi.xcertplay.car.PlaceNames
+import com.shilapi.xcertplay.car.TripTrackRecorder
 import com.shilapi.xcertplay.car.UsbStickSync
 import com.shilapi.xcertplay.obd.insight.AlertLevel
 import com.shilapi.xcertplay.ui.car.AlertCard
@@ -650,6 +652,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private lateinit var carObd: CarObdController
     private lateinit var obdFinder: ObdAdapterFinder
     private lateinit var insightsHost: CarInsightsHost
+    private lateinit var tripTracks: TripTrackRecorder
     private lateinit var alertSound: CarAlertSound
     private lateinit var stickSync: UsbStickSync
 
@@ -798,6 +801,9 @@ class CarPlayHostActivity : ComponentActivity() {
         alertSound = CarAlertSound(this, obdLog)
         insightsHost.onAlertRaised = { alert -> alertSound.play(alert) }
         carObd.observer = insightsHost
+        tripTracks = TripTrackRecorder(this, insightsHost, obdLog)
+        insightsHost.onTripEnded = tripTracks::onTripEnded
+        tripTracks.start()
         applyObdSpeedDefault()
         carObd.start()
         stickSync = UsbStickSync(
@@ -805,7 +811,19 @@ class CarPlayHostActivity : ComponentActivity() {
             writeLog = { stream -> writeLogExport(stream, obdBudget = 0L) },
             recordings = { ObdCsvRecorder.recordings(CarObdController.recordingsDirectory(this)) },
             report = { CarReport.file(this) },
-            backup = { listOf(java.io.File(filesDir, CarInsightsHost.STATE_FILE)) },
+            backup = {
+                listOf(
+                    java.io.File(filesDir, CarInsightsHost.STATE_FILE),
+                    java.io.File(filesDir, PlaceNames.FILE_NAME),
+                    tripTracks.namesFile,
+                )
+            },
+            folders = {
+                mapOf(
+                    "marcas" to CarInsightsHost.marksDirectory(this).listFiles().orEmpty().filter { it.isFile }.sortedBy { it.name },
+                    "viagens" to tripTracks.trackFiles(),
+                )
+            },
             onCopied = { ok, text ->
                 Toast.makeText(
                     this,
@@ -1197,6 +1215,8 @@ class CarPlayHostActivity : ComponentActivity() {
      * refusal only disables the self-test.
      */
     private fun startGnssDiagnostics() {
+        // Trip tracks start once the location permission is there; the call is idempotent.
+        if (::tripTracks.isInitialized) tripTracks.start()
         if (gnssDiagnostics != null || menuOpen) return
         if (!hasFineLocationPermission()) {
             // Android drops a permission request made while another dialog is open; wait for the
@@ -1245,6 +1265,7 @@ class CarPlayHostActivity : ComponentActivity() {
         stopVehicleDiagnostics()
         if (::carObd.isInitialized) carObd.close()
         if (::obdFinder.isInitialized) obdFinder.close()
+        if (::tripTracks.isInitialized) tripTracks.close()
         if (::insightsHost.isInitialized) insightsHost.close()
         if (::alertSound.isInitialized) alertSound.close()
         if (::stickSync.isInitialized) stickSync.close()

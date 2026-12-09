@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
  * Every cycle reads the fast tier (rpm, speed, load, MAP, throttle, MAF), then at most one due
  * item from the medium (~2 s) or slow (~15 s) tiers, the most overdue first. On K-line (~7
  * reads/s) that keeps the fast tier near 1 Hz and lets the slower tiers stretch instead; on CAN
- * the cycle is short enough for every tier to meet its period. Battery voltage (ATRV) is reported
+ * the cycle is short enough for every tier to meet its period. PID 01 (the check-engine lamp and
+ * code count) is read at least every 25 s regardless. Battery voltage (ATRV) is reported
  * as [ObdPids.BATTERY_VOLTAGE]. [onError] means the link broke; the thread has ended by then.
  *
  * With the ignition on and the engine off (rpm reads 0) the monitor watches the battery instead:
@@ -27,7 +28,8 @@ class ObdMonitor(
     private val listener: (ObdReading) -> Unit,
     private val onError: (String) -> Unit = {},
 ) {
-    private class Slot(val pid: Int, val periodMillis: Long) {
+    /** [deadlineMillis]: polled at least this often, whatever the tiers' shares say. */
+    private class Slot(val pid: Int, val periodMillis: Long, val deadlineMillis: Long? = null) {
         var lastPolled: Long? = null
         var noDataStreak = 0
         var dropped = false
@@ -35,7 +37,8 @@ class ObdMonitor(
 
     private val fast = FAST.filter { it in supported }.map { Slot(it, 0) }
     private val others = MEDIUM.filter { it in supported }.map { Slot(it, MEDIUM_PERIOD_MILLIS) } +
-        SLOW.filter { it == ObdPids.BATTERY_VOLTAGE || it in supported }.map { Slot(it, SLOW_PERIOD_MILLIS) }
+        SLOW.filter { it == ObdPids.BATTERY_VOLTAGE || it in supported }
+            .map { Slot(it, SLOW_PERIOD_MILLIS, if (it == MONITOR_STATUS) MONITOR_STATUS_DEADLINE_MILLIS else null) }
     private val rpm = fast.firstOrNull { it.pid == RPM }
     private val battery = others.first { it.pid == ObdPids.BATTERY_VOLTAGE }
     private val latest = ConcurrentHashMap<Int, ObdReading>()
@@ -126,7 +129,12 @@ class ObdMonitor(
         }
         if (!engineOff) {
             val now = clock()
-            val due = others.filter { !it.dropped && it.lastPolled.let { last -> last == null || now - last >= it.periodMillis } }
+            val overdue = others.firstOrNull { slot ->
+                val deadline = slot.deadlineMillis
+                val last = slot.lastPolled
+                !slot.dropped && deadline != null && last != null && now - last >= deadline
+            }
+            val due = overdue ?: others.filter { !it.dropped && it.lastPolled.let { last -> last == null || now - last >= it.periodMillis } }
                 .maxByOrNull { slot -> slot.lastPolled?.let { (now - it).toDouble() / slot.periodMillis } ?: Double.MAX_VALUE }
             if (due != null && running && poll(due, strikes) && due.pid != ObdPids.BATTERY_VOLTAGE) ecuAnswered = true
         }
@@ -201,6 +209,13 @@ class ObdMonitor(
 
     private companion object {
         const val RPM = 0x0C
+        const val MONITOR_STATUS = 0x01
+
+        /**
+         * PID 01 carries the lamp and the code count, which trigger a fresh code read. On K-line
+         * the slow tier stretches to ~50 s between reads; this keeps it under half a minute.
+         */
+        const val MONITOR_STATUS_DEADLINE_MILLIS = 25_000L
 
         /** The alternator is charging: the engine runs whatever the last rpm said. */
         const val CHARGING_VOLTS = 13.2

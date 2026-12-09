@@ -73,7 +73,7 @@ data class MonitorStatus(
 }
 
 /**
- * Generic OBD-II over an ELM327: modes 01, 03, 04, 07 and 09, plus ATRV.
+ * Generic OBD-II over an ELM327: modes 01, 02 (freeze frame), 03, 04, 07 and 09, plus ATRV.
  *
  * Every method except [initialize] throws IOException when the link breaks; adapter and ECU
  * errors come back as null or empty results instead. Calls from several threads are safe: the
@@ -257,6 +257,38 @@ class ObdClient(private val session: ElmSession, internal val log: (String) -> U
         if (reply.error == ElmError.TIMEOUT) return null
         val message = ElmParser.messages(reply.lines).firstOrNull { it.size >= 6 && it[0] == 0x41 && it[1] == 0x01 } ?: return null
         return MonitorStatus.decode(message.copyOfRange(2, 6))
+    }
+
+    /**
+     * Mode 02 frame 0: PID 02 names the code that stored it, then rpm, speed, coolant and load
+     * where the ECU keeps them. Null when there is no freeze frame (PID 02 reads 0000) or the
+     * ECU does not answer Mode 02.
+     */
+    @Throws(IOException::class)
+    fun freezeFrame(): FreezeFrame? {
+        val codeData = freezeFrameData(0x02, 2) ?: return null
+        if (codeData[0] == 0 && codeData[1] == 0) return null
+        val code = ObdDtcs.code(codeData[0], codeData[1])
+        // The ECU's own list of what it froze; without it every value is simply asked for.
+        val supported = freezeFrameData(0x00, 4)?.let { ObdPids.parseSupported(0x00, it) }
+        fun value(pid: Int): Double? {
+            if (supported != null && pid !in supported) return null
+            val definition = ObdPids.get(pid) ?: return null
+            val data = freezeFrameData(pid, definition.bytes) ?: return null
+            return definition.decode(data)?.takeIf { it.isFinite() }
+        }
+        return FreezeFrame(code, value(0x0C), value(0x0D), value(0x05), value(0x04)).also {
+            log("obd: freeze frame $code rpm=${it.rpm} speed=${it.speedKmh} coolant=${it.coolantC} load=${it.loadPercent}")
+        }
+    }
+
+    /** "02 pid 00": the [bytes] data bytes of frame 0, with or without the frame number echoed. */
+    private fun freezeFrameData(pid: Int, bytes: Int): IntArray? {
+        val reply = command("02%02X00".format(pid))
+        if (reply.error == ElmError.TIMEOUT) return null
+        val message = ElmParser.messages(reply.lines).firstOrNull { it.size >= 2 + bytes && it[0] == 0x42 && it[1] == pid } ?: return null
+        val offset = if (message.size >= 3 + bytes) 3 else 2
+        return message.copyOfRange(offset, offset + bytes)
     }
 
     /** Mode 09 when supported: "vin", "calibration_id", "ecu_name"; empty if unsupported. */

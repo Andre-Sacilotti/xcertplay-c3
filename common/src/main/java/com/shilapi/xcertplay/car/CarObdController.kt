@@ -8,10 +8,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.shilapi.xcertplay.AirPlayPersistence
+import com.shilapi.xcertplay.obd.DtcReport
 import com.shilapi.xcertplay.obd.ElmSession
 import com.shilapi.xcertplay.obd.ElmSimulator
 import com.shilapi.xcertplay.obd.ElmSimulatorServer
 import com.shilapi.xcertplay.obd.ObdClient
+import com.shilapi.xcertplay.obd.ObdDiagnostics
 import com.shilapi.xcertplay.obd.ObdMonitor
 import com.shilapi.xcertplay.obd.ObdPids
 import com.shilapi.xcertplay.obd.ObdReading
@@ -22,6 +24,8 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Keeps the car's OBD adapter connected while the app runs: connect, first-contact survey once
@@ -33,17 +37,43 @@ import java.util.concurrent.ConcurrentHashMap
 class CarObdController(context: Context, private val log: (String) -> Unit) {
     enum class Phase { OFF, CONNECTING, SURVEYING, LIVE, RETRYING }
 
+    /** What [clearCodes] did. */
+    enum class ClearResult {
+        /** Mode 04 accepted; the codes were read again and went to [Observer.onDiagnostics]. */
+        CLEARED,
+
+        /** No live link to the engine computer. */
+        NOT_LIVE,
+
+        /** rpm is above 0, or was not read in the last few seconds: clearing needs ignition on, engine off. */
+        ENGINE_RUNNING,
+
+        /** The engine computer refused or the link broke. */
+        FAILED,
+    }
+
     /** Gets every reading and link event; called on the OBD worker threads, so it must be quick. */
     interface Observer {
         fun onReading(reading: ObdReading, atMillis: Long)
         fun onLinkDown(atMillis: Long)
         fun onSurvey(result: ObdSurveyResult, atMillis: Long)
+
+        /** A full code read: at connect, when PID 01's lamp or count changes, on request and after a clear. */
+        fun onDiagnostics(report: DtcReport, atMillis: Long) {}
     }
 
     @Volatile var observer: Observer? = null
 
     /** Latest vehicle speed in km/h and the [SystemClock.elapsedRealtime] it was read at. */
     @Volatile var latestSpeed: Pair<Double, Long>? = null
+        private set
+
+    /** Latest rpm and the [SystemClock.elapsedRealtime] it was read at. */
+    @Volatile var latestRpm: Pair<Double, Long>? = null
+        private set
+
+    /** A code read or a clear is running, for a spinner on the Diagnóstico screen. */
+    var diagnosticsBusy by mutableStateOf(false)
         private set
 
     private val appContext = context.applicationContext
@@ -80,6 +110,15 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
     private var livePosted = false
     private var lastSummaryMillis = 0L
 
+    // The live client while [Phase.LIVE], for code reads beside the monitor (the session queues them).
+    @Volatile private var liveClient: ObdClient? = null
+    @Volatile private var liveSupported: Set<Int> = emptySet()
+    @Volatile private var lastMonitorByte: Int? = null
+    private val diagnosticsQueued = AtomicBoolean(false)
+    private val diagnosticsWorker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "obd-diagnostics").apply { isDaemon = true }
+    }
+
     /** Starts the connection loop when an adapter is chosen and auto-connect is on. */
     fun start() {
         if (adapter != null && autoConnect) connect()
@@ -106,7 +145,9 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
             lock.notifyAll()
         }
         activeLink?.let { runCatching { it.close() } }
+        liveClient = null
         latestSpeed = null
+        latestRpm = null
         tellObserver { it.onLinkDown(System.currentTimeMillis()) }
         main.post { phase = Phase.OFF; detail = null; progress = null; live = emptyList() }
     }
@@ -143,9 +184,98 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         if (looping) synchronized(lock) { lock.notifyAll() } else connect()
     }
 
+    /** Reads the codes, readiness and freeze frame again, when live; the result goes to [Observer.onDiagnostics]. */
+    fun requestDiagnostics() = scheduleDiagnostics("requested")
+
+    /**
+     * Mode 04: clears the stored codes, the freeze frame and the readiness monitors, then reads
+     * the codes again. Refused unless the link is live and the engine is off with the ignition
+     * on (rpm read as 0 in the last few seconds). [callback] runs on the main thread.
+     */
+    fun clearCodes(callback: (ClearResult) -> Unit) {
+        val refusal = clearRefusal()
+        if (refusal != null) {
+            log("obd: clear codes refused: $refusal")
+            main.post { callback(refusal) }
+            return
+        }
+        diagnosticsWorker.execute {
+            val result = clearNow()
+            main.post { callback(result) }
+        }
+    }
+
+    private fun clearRefusal(): ClearResult? {
+        if (liveClient == null) return ClearResult.NOT_LIVE
+        val rpm = latestRpm ?: return ClearResult.ENGINE_RUNNING
+        val fresh = SystemClock.elapsedRealtime() - rpm.second <= RPM_FRESH_MILLIS
+        return if (!fresh || rpm.first != 0.0) ClearResult.ENGINE_RUNNING else null
+    }
+
+    private fun clearNow(): ClearResult {
+        // The engine may have started while this waited behind a read.
+        clearRefusal()?.let { return it }
+        val client = liveClient ?: return ClearResult.NOT_LIVE
+        main.post { diagnosticsBusy = true }
+        try {
+            val cleared = try {
+                client.clearDtcs()
+            } catch (e: IOException) {
+                log("obd: clear codes: link lost: ${e.message}")
+                false
+            }
+            if (!cleared) return ClearResult.FAILED
+            log("obd: codes cleared by the user")
+            readDiagnostics("after clear")
+            return ClearResult.CLEARED
+        } finally {
+            main.post { diagnosticsBusy = false }
+        }
+    }
+
+    private fun scheduleDiagnostics(reason: String) {
+        if (liveClient == null) return
+        // One read waiting is enough: it will see whatever changed meanwhile.
+        if (!diagnosticsQueued.compareAndSet(false, true)) return
+        runCatching {
+            diagnosticsWorker.execute {
+                diagnosticsQueued.set(false)
+                readDiagnostics(reason)
+            }
+        }.onFailure { diagnosticsQueued.set(false) }
+    }
+
+    /** On [diagnosticsWorker]. */
+    private fun readDiagnostics(reason: String) {
+        val client = liveClient ?: return
+        main.post { diagnosticsBusy = true }
+        try {
+            val report = ObdDiagnostics.read(client, liveSupported, System.currentTimeMillis())
+            if (report == null) {
+                log("obd: diagnostics ($reason): Mode 03 unreadable")
+                return
+            }
+            val frame = report.freezeFrame
+            log(
+                "obd: diagnostics ($reason): codes=[${report.codes.joinToString(" ") { "${it.code}${if (it.confirmed) "" else "(pending)"}" }}] " +
+                    "mil=${report.milOn} count=${report.dtcCount} milKm=${report.distanceWithMilKm} " +
+                    "ready=${report.monitorsComplete}/${report.monitors.size} " +
+                    "freeze=${frame?.let { "${it.code} rpm=${it.rpm} speed=${it.speedKmh} coolant=${it.coolantC} load=${it.loadPercent}" } ?: "none"}",
+            )
+            tellObserver { it.onDiagnostics(report, report.readAtMillis) }
+        } catch (e: IOException) {
+            log("obd: diagnostics ($reason): link lost: ${e.message}")
+        } catch (e: RuntimeException) {
+            log("obd: diagnostics ($reason) failed: $e")
+        } finally {
+            main.post { diagnosticsBusy = false }
+        }
+    }
+
     fun close() {
         disconnect()
         recorder.close()
+        diagnosticsWorker.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
 
@@ -191,6 +321,10 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                         linkError = error
                         synchronized(lock) { lock.notifyAll() }
                     }.also { it.start() }
+                    liveSupported = supported
+                    lastMonitorByte = null
+                    liveClient = client
+                    scheduleDiagnostics("connect")
                     synchronized(lock) {
                         while (current(token) && linkError == null && !surveyRequested) lock.wait(SUMMARY_PERIOD_MILLIS)
                     }
@@ -204,6 +338,7 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
                     tellObserver { it.onLinkDown(System.currentTimeMillis()) }
                     failed = true
                 } finally {
+                    liveClient = null
                     monitor?.stop()
                     recorder.close()
                     link?.let { runCatching { it.close() } }
@@ -254,6 +389,13 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         recorder.record(reading)
         val now = SystemClock.elapsedRealtime()
         if (reading.pid == SPEED_PID) reading.value?.let { latestSpeed = it to now }
+        if (reading.pid == RPM_PID) reading.value?.let { latestRpm = it to now }
+        if (reading.pid == MONITOR_STATUS_PID && reading.raw.isNotEmpty()) {
+            // Byte A is the lamp and the code count: a change means codes came or went.
+            val previous = lastMonitorByte
+            lastMonitorByte = reading.raw[0]
+            if (previous != null && previous != reading.raw[0]) scheduleDiagnostics("PID 01 changed %02X -> %02X".format(previous, reading.raw[0]))
+        }
         tellObserver { it.onReading(reading, System.currentTimeMillis()) }
         if (now - lastSummaryMillis >= SUMMARY_PERIOD_MILLIS) {
             lastSummaryMillis = now
@@ -300,6 +442,7 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         if (value != Phase.LIVE) {
             latest.clear()
             latestSpeed = null
+            latestRpm = null
         }
         main.post {
             if (!current(token)) return@post
@@ -316,6 +459,11 @@ class CarObdController(context: Context, private val log: (String) -> Unit) {
         private const val SUMMARY_PERIOD_MILLIS = 60_000L
         private const val LIVE_REFRESH_MILLIS = 500L
         private const val SPEED_PID = 0x0D
+        private const val RPM_PID = 0x0C
+        private const val MONITOR_STATUS_PID = 0x01
+
+        /** With the engine off the monitor asks rpm every 2 s. */
+        private const val RPM_FRESH_MILLIS = 6_000L
 
         /** Display and summary order: what a driver cares about first; -1 is the battery voltage. */
         private val LIVE_ORDER = listOf(0x05, -1, 0x0C, 0x0D, 0x04, 0x0B, 0x11, 0x0F, 0x0E, 0x06, 0x07, 0x2F, 0x33, 0x46, 0x01)

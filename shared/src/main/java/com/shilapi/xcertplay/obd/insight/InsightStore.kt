@@ -1,5 +1,11 @@
 package com.shilapi.xcertplay.obd.insight
 
+import com.shilapi.xcertplay.obd.DtcEntry
+import com.shilapi.xcertplay.obd.DtcReport
+import com.shilapi.xcertplay.obd.FreezeFrame
+import com.shilapi.xcertplay.obd.Readiness
+import com.shilapi.xcertplay.obd.ReadinessMonitor
+
 /**
  * [InsightEngine] as text: a header line, then one record per line, `type<TAB>key=value<TAB>…`.
  * Tabs, newlines and backslashes inside values are backslash-escaped; null values are left out.
@@ -21,12 +27,16 @@ internal object InsightStore {
             .put("coolantWarn", t.coolantWarnC).put("coolantCritical", t.coolantCriticalC).put("fanSuspect", t.fanSuspectC)
             .put("chargingLow", t.chargingLowVolts).put("chargingHigh", t.chargingHighVolts)
             .put("restingLow", t.restingLowVolts).put("crankLow", t.crankLowVolts).put("lowFuel", t.lowFuelLiters)
+            .put("chargingCritical", t.chargingCriticalVolts)
             .put("speedCorrection", s.speedCorrection).put("fuelCalibration", s.fuelCalibration)
+            .put("breakReminder", s.breakReminder)
             .text()
         lines += Line("meter")
             .put("km", engine.integratedKm).put("raw", engine.rawLiters)
             .put("anchor", engine.anchorKm).put("anchorKm", engine.anchorIntegratedKm)
             .put("calibrated", engine.calibratedFromRefuels).put("seen", engine.lastSeenMillis)
+            .put("engineMs", engine.engineRunMillis)
+            .put("driveSince", engine.drivingSinceMillis).put("stopSince", engine.stoppedSinceMillis)
             .text()
         for (trip in engine.trips) {
             lines += Line("trip")
@@ -34,6 +44,10 @@ internal object InsightStore {
                 .put("moving", trip.movingMillis).put("idle", trip.idleMillis).put("maxSpeed", trip.maxSpeedKmh)
                 .put("fuelL", trip.fuelLiters).put("maxCoolant", trip.maxCoolantC)
                 .put("minV", trip.minVolts).put("maxV", trip.maxVolts).put("fuel", trip.fuel).put("cost", trip.costReais)
+                .put("brakeKm", trip.engineBrakeKm).put("idleL", trip.idleFuelLiters)
+                .put("hardBrakes", trip.hardBrakes).put("hardAccels", trip.hardAccels)
+                .put("coldRevs", trip.coldEngineRevs).put("coldRevMin", trip.firstColdRevMinute)
+                .put("maxRpm", trip.maxRpm).put("eco", trip.ecoScore)
                 .text()
         }
         engine.trip?.let { trip ->
@@ -44,6 +58,10 @@ internal object InsightStore {
                 .put("minV", trip.minVolts).put("maxV", trip.maxVolts).put("rpmZero", trip.rpmZeroSinceMillis)
                 .put("level", trip.lastFuelLevel).put("speedAt", trip.speedAtMillis).put("speed", trip.speedKmh)
                 .put("fuelAt", trip.fuelAtMillis).put("lph", trip.fuelLitersPerHour)
+                .put("brakeKm", trip.engineBrakeKm).put("rawIdle", trip.rawIdleFuelLiters)
+                .put("hardBrakes", trip.hardBrakes).put("hardAccels", trip.hardAccels)
+                .put("coldRevs", trip.coldEngineRevs).put("coldRevAt", trip.firstColdRevMillis)
+                .put("maxRpm", trip.maxRpm).put("fastMs", trip.fastMillis)
                 .text()
         }
         for (point in engine.ledger) {
@@ -54,13 +72,14 @@ internal object InsightStore {
             lines += Line("refuel")
                 .put("at", r.atMillis).put("odo", r.odometerKm).put("liters", r.liters).put("total", r.totalReais)
                 .put("fuel", r.fuel).put("full", r.fullTank).put("other", r.otherFuelPricePerLiter)
+                .put("station", r.station)
                 .put("raw", record.rawLitersAt).put("km", record.kmAt)
                 .text()
         }
         for (item in engine.maintenance.values) {
             lines += Line("maint")
                 .put("id", item.id).put("name", item.name).put("km", item.intervalKm).put("months", item.intervalMonths)
-                .put("lastKm", item.lastDoneKm).put("lastAt", item.lastDoneMillis)
+                .put("lastKm", item.lastDoneKm).put("lastAt", item.lastDoneMillis).put("days", item.intervalDays)
                 .text()
         }
         engine.battery.lastCrank?.let {
@@ -71,6 +90,12 @@ internal object InsightStore {
             .put("seen", engine.seenDtcs.joinToString(",")).put("current", engine.currentDtcs.joinToString(","))
             .put("mil", engine.milOn).put("count", engine.dtcCount)
             .text()
+        if (engine.coolantHistogram.millisByDegree.isNotEmpty()) {
+            lines += Line("coolanthist")
+                .put("ms", engine.coolantHistogram.millisByDegree.entries.joinToString(",") { "${it.key}:${it.value}" })
+                .text()
+        }
+        engine.diagnostics?.let { lines += diagnosticsLine(it) }
         lines += Line("fuellevel")
             .put("latest", engine.fuelLevel).put("tripEnd", engine.levelAtTripEnd).put("awaiting", engine.awaitingLevel)
             .text()
@@ -82,6 +107,36 @@ internal object InsightStore {
         }
         for ((key, at) in engine.alerts.dismissedAt) lines += Line("dismiss").put("key", key).put("at", at).text()
         return lines.joinToString("\n", postfix = "\n")
+    }
+
+    private fun diagnosticsLine(report: DtcReport): String {
+        val frame = report.freezeFrame
+        return Line("diag")
+            .put("at", report.readAtMillis).put("mil", report.milOn).put("count", report.dtcCount)
+            .put("milKm", report.distanceWithMilKm)
+            .put("codes", report.codes.joinToString(",") { "${it.code}:${if (it.confirmed) "C" else ""}${if (it.pending) "P" else ""}" })
+            .put("monitors", report.monitors.joinToString(",") { "${it.id}:${if (it.complete) 1 else 0}" })
+            .put("ffCode", frame?.code).put("ffRpm", frame?.rpm).put("ffSpeed", frame?.speedKmh)
+            .put("ffCoolant", frame?.coolantC).put("ffLoad", frame?.loadPercent)
+            .text()
+    }
+
+    private fun diagnostics(f: Fields): DtcReport {
+        val codes = f.stringOrNull("codes").orEmpty().split(',').filter { it.isNotBlank() }.map { item ->
+            val code = item.substringBefore(':').trim()
+            val flags = item.substringAfter(':', "")
+            require(code.isNotEmpty())
+            DtcEntry(code, confirmed = 'C' in flags, pending = 'P' in flags)
+        }
+        val monitors = f.stringOrNull("monitors").orEmpty().split(',').filter { it.isNotBlank() }.map { item ->
+            val id = item.substringBefore(':').trim()
+            require(id.isNotEmpty())
+            ReadinessMonitor(id, Readiness.name(id), item.substringAfter(':', "1") == "1")
+        }
+        val frame = f.stringOrNull("ffCode")?.let { code ->
+            FreezeFrame(code, f.doubleOrNull("ffRpm"), f.doubleOrNull("ffSpeed"), f.doubleOrNull("ffCoolant"), f.doubleOrNull("ffLoad"))
+        }
+        return DtcReport(codes, f.boolean("mil"), f.intOrNull("count"), f.doubleOrNull("milKm"), monitors, frame, f.long("at"))
     }
 
     /** A new engine from [text]; [base] supplies settings the text lacks. The caller runs [InsightEngine.afterRestore]. */
@@ -126,9 +181,11 @@ internal object InsightStore {
                         restingLowVolts = f.double("restingLow", t.restingLowVolts),
                         crankLowVolts = f.double("crankLow", t.crankLowVolts),
                         lowFuelLiters = f.double("lowFuel", t.lowFuelLiters),
+                        chargingCriticalVolts = f.double("chargingCritical", t.chargingCriticalVolts),
                     ),
                     speedCorrection = f.double("speedCorrection", s.speedCorrection),
                     fuelCalibration = f.double("fuelCalibration", s.fuelCalibration),
+                    breakReminder = f.boolean("breakReminder", s.breakReminder),
                 )
             }
             "meter" -> {
@@ -138,6 +195,9 @@ internal object InsightStore {
                 engine.anchorIntegratedKm = f.double("anchorKm", 0.0)
                 engine.calibratedFromRefuels = f.boolean("calibrated")
                 engine.lastSeenMillis = f.long("seen", 0)
+                engine.engineRunMillis = f.long("engineMs", 0)
+                engine.drivingSinceMillis = f.longOrNull("driveSince")
+                engine.stoppedSinceMillis = f.longOrNull("stopSince")
             }
             "trip" -> engine.trips.add(
                 TripSummary(
@@ -146,6 +206,10 @@ internal object InsightStore {
                     fuelLiters = f.doubleOrNull("fuelL"), maxCoolantC = f.doubleOrNull("maxCoolant"),
                     minVolts = f.doubleOrNull("minV"), maxVolts = f.doubleOrNull("maxV"),
                     fuel = f.stringOrNull("fuel")?.let { FuelType.valueOf(it) }, costReais = f.doubleOrNull("cost"),
+                    engineBrakeKm = f.doubleOrNull("brakeKm"), idleFuelLiters = f.doubleOrNull("idleL"),
+                    hardBrakes = f.intOrNull("hardBrakes"), hardAccels = f.intOrNull("hardAccels"),
+                    coldEngineRevs = f.intOrNull("coldRevs"), firstColdRevMinute = f.intOrNull("coldRevMin"),
+                    maxRpm = f.doubleOrNull("maxRpm"), ecoScore = f.intOrNull("eco"),
                 ),
             )
             "current" -> engine.trip = TripState(f.long("start")).apply {
@@ -165,6 +229,14 @@ internal object InsightStore {
                 speedKmh = f.double("speed", 0.0)
                 fuelAtMillis = f.longOrNull("fuelAt")
                 fuelLitersPerHour = f.doubleOrNull("lph")
+                engineBrakeKm = f.double("brakeKm", 0.0)
+                rawIdleFuelLiters = f.double("rawIdle", 0.0)
+                hardBrakes = f.int("hardBrakes", 0)
+                hardAccels = f.int("hardAccels", 0)
+                coldEngineRevs = f.int("coldRevs", 0)
+                firstColdRevMillis = f.longOrNull("coldRevAt")
+                maxRpm = f.doubleOrNull("maxRpm")
+                fastMillis = f.long("fastMs", 0)
             }
             "ledger" -> engine.ledger.add(Checkpoint(f.long("at"), f.double("raw"), f.double("km")))
             "refuel" -> engine.refuels.add(
@@ -173,6 +245,7 @@ internal object InsightStore {
                         atMillis = f.long("at"), odometerKm = f.doubleOrNull("odo"), liters = f.double("liters"),
                         totalReais = f.double("total", 0.0), fuel = FuelType.valueOf(f.string("fuel")),
                         fullTank = f.boolean("full"), otherFuelPricePerLiter = f.doubleOrNull("other"),
+                        station = f.stringOrNull("station"),
                     ),
                     rawLitersAt = f.double("raw", 0.0),
                     kmAt = f.double("km", 0.0),
@@ -184,6 +257,7 @@ internal object InsightStore {
                     id = id, name = f.stringOrNull("name") ?: engine.maintenance[id]?.name ?: id,
                     intervalKm = f.doubleOrNull("km"), intervalMonths = f.intOrNull("months"),
                     lastDoneKm = f.doubleOrNull("lastKm"), lastDoneMillis = f.longOrNull("lastAt"),
+                    intervalDays = f.intOrNull("days"),
                 )
             }
             "crank" -> engine.battery.lastCrank = CrankEvent(f.long("at"), f.doubleOrNull("resting"), f.double("min"))
@@ -208,6 +282,14 @@ internal object InsightStore {
                 engine.alerts.active[alert.key] = alert
             }
             "dismiss" -> engine.alerts.dismissedAt[f.string("key")] = f.long("at")
+            "coolanthist" -> {
+                val bins = f.stringOrNull("ms").orEmpty().split(',').filter { it.isNotBlank() }.map { item ->
+                    item.substringBefore(':').trim().toInt() to item.substringAfter(':').trim().toLong()
+                }
+                engine.coolantHistogram.millisByDegree.clear()
+                bins.forEach { (degree, millis) -> if (millis > 0) engine.coolantHistogram.millisByDegree[degree] = millis }
+            }
+            "diag" -> engine.diagnostics = diagnostics(f)
         }
     }
 
@@ -234,7 +316,9 @@ internal object InsightStore {
         fun long(key: String, default: Long): Long = values[key]?.toLong() ?: default
         fun longOrNull(key: String): Long? = values[key]?.toLong()
         fun intOrNull(key: String): Int? = values[key]?.toInt()
+        fun int(key: String, default: Int): Int = values[key]?.toInt() ?: default
         fun boolean(key: String): Boolean = values[key] == "true"
+        fun boolean(key: String, default: Boolean): Boolean = values[key]?.let { it == "true" } ?: default
 
         private fun finite(value: Double): Double = if (value.isFinite()) value else throw IllegalArgumentException("not finite")
     }

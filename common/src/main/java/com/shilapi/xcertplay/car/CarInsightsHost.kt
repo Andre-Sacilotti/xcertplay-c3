@@ -3,19 +3,24 @@ package com.shilapi.xcertplay.car
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.shilapi.xcertplay.obd.DtcReport
 import com.shilapi.xcertplay.obd.ObdReading
 import com.shilapi.xcertplay.obd.ObdSurveyResult
 import com.shilapi.xcertplay.obd.insight.CarAlert
 import com.shilapi.xcertplay.obd.insight.CarInsights
 import com.shilapi.xcertplay.obd.insight.InsightEvent
+import com.shilapi.xcertplay.obd.insight.InsightSettings
 import com.shilapi.xcertplay.obd.insight.InsightSnapshot
 import com.shilapi.xcertplay.obd.insight.MaintenanceItem
 import com.shilapi.xcertplay.obd.insight.Refuel
 import com.shilapi.xcertplay.obd.insight.TripSummary
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -41,6 +46,32 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
     /** Everything the car screens show; refreshed every second while the OBD link is live. */
     var snapshot by mutableStateOf<InsightSnapshot?>(null)
         private set
+
+    /** The thresholds and options the settings screen edits; see [updateSettings]. */
+    var settings by mutableStateOf(InsightSettings())
+        private set
+
+    /**
+     * The car is standing still: speed 0 for [PARKED_AFTER_MILLIS], from the OBD speed while the
+     * link is live, else the GPS speed. Also true when no speed is known at all (none for
+     * [UNKNOWN_AFTER_MILLIS]: a short GPS gap in a tunnel keeps the last answer). Screens with
+     * forms show only while this is true.
+     */
+    var parked by mutableStateOf(true)
+        private set
+
+    /** Start of the trip in progress, for the GPS track; any thread. */
+    @Volatile var currentTripStartMillis: Long? = null
+        private set
+
+    /** Called on the main thread when a trip ends, after it is in [snapshot]'s trips. */
+    var onTripEnded: ((TripSummary) -> Unit)? = null
+
+    @Volatile private var obdSpeed: Pair<Double, Long>? = null
+    @Volatile private var gpsSpeed: Pair<Double, Long>? = null
+    private var stillSince: Long? = null
+    private var lastSpeedKnown: Long? = null
+    private var parkedNow = true
 
     /** One second of live values for the charts. */
     data class MetricSample(val atMillis: Long, val values: Map<Int, Float>)
@@ -81,6 +112,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
     override fun onReading(reading: ObdReading, atMillis: Long) {
         live = true
         reading.value?.let { latestValues[reading.pid] = it.toFloat() }
+        if (reading.pid == SPEED_PID) reading.value?.let { obdSpeed = it to SystemClock.elapsedRealtime() }
         insights.onReading(reading, atMillis)
         dirty = true
     }
@@ -90,6 +122,20 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         insights.onLinkDown(atMillis)
         dirty = true
         worker.execute { publish(atMillis) }
+    }
+
+    override fun onDiagnostics(report: DtcReport, atMillis: Long) {
+        insights.onDiagnostics(report)
+        dirty = true
+        worker.execute {
+            save()
+            publish(System.currentTimeMillis())
+        }
+    }
+
+    /** A GPS speed, from the trip track recorder; feeds [parked] when the OBD link is not live. */
+    fun onGpsSpeed(kmh: Double) {
+        if (kmh.isFinite()) gpsSpeed = kmh to SystemClock.elapsedRealtime()
     }
 
     /** Called on the main thread after the survey report was written, so the stick can be synced. */
@@ -126,6 +172,45 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
     fun updateMaintenanceItem(item: MaintenanceItem) = change { insights.updateMaintenanceItem(item) }
     fun dismiss(alertKey: String) = change { insights.dismiss(alertKey, System.currentTimeMillis()) }
 
+    /** Thresholds, the break reminder and the rest of [InsightSettings]; saved with the state. */
+    fun updateSettings(settings: InsightSettings) = change {
+        insights.updateSettings(settings)
+        val t = settings.thresholds
+        log(
+            "insight: settings coolant %.0f/%.0f °C, charging %.1f/%.1f V, break reminder %s".format(
+                Locale.US, t.coolantWarnC, t.coolantCriticalC, t.chargingLowVolts, t.chargingCriticalVolts, settings.breakReminder,
+            ),
+        )
+    }
+
+    /**
+     * "Marcar": something odd just happened. Logs it with the current values and writes the last
+     * [MARK_WINDOW_MILLIS] of [chartHistory] to `files/marks/mark-<stamp>.csv` (copied to the
+     * stick's `marcas/`). [note] is an optional word for the log.
+     */
+    fun markEvent(note: String? = null) {
+        val now = System.currentTimeMillis()
+        val samples = synchronized(historyLock) { history.filter { it.atMillis >= now - MARK_WINDOW_MILLIS } }
+        val values = HashMap(latestValues)
+        worker.execute {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(now))
+            val name = "mark-$stamp.csv"
+            val written = runCatching {
+                val dir = marksDirectory(appContext)
+                dir.mkdirs()
+                File(dir, name).writeText(MarkCsv.format(samples))
+                dir.listFiles { f -> f.name.startsWith("mark-") && f.name.endsWith(".csv") }.orEmpty()
+                    .sortedByDescending { it.name }.drop(MAX_MARKS).forEach { it.delete() }
+            }
+            val summary = MarkCsv.ORDER.mapNotNull { pid -> values[pid]?.let { "${MarkCsv.columnName(pid)}=%.1f".format(Locale.US, it) } }.joinToString(" ")
+            log(
+                "insight: mark $stamp${note?.let { " \"$it\"" } ?: ""}: ${samples.size} s of readings" +
+                    (if (written.isSuccess) " in marks/$name" else " not saved (${written.exceptionOrNull()})") +
+                    if (summary.isNotEmpty()) "; now $summary" else "",
+            )
+        }
+    }
+
     /** The saved state as text, for the log export and the USB stick copy. */
     fun exportText(): String = insights.save()
 
@@ -152,6 +237,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
                 insights.onTick(now)
             }
             if (live) sampleHistory(now)
+            updateParked()
             if (live || now - lastPublishMillis >= IDLE_PUBLISH_MILLIS) publish(now)
             if (dirty && now - lastSaveMillis >= SAVE_MILLIS) save()
         } catch (e: Throwable) {
@@ -257,6 +343,37 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         log(message)
     }
 
+    /** On the worker, every tick. */
+    private fun updateParked() {
+        val now = SystemClock.elapsedRealtime()
+        val obd = obdSpeed?.takeIf { live && now - it.second <= OBD_SPEED_FRESH_MILLIS }
+        val gps = gpsSpeed?.takeIf { now - it.second <= GPS_SPEED_FRESH_MILLIS }
+        val moving = when {
+            obd != null -> obd.first > 0.0
+            gps != null -> gps.first > GPS_MOVING_KMH
+            else -> null
+        }
+        if (moving != null) lastSpeedKnown = now
+        val next = when (moving) {
+            true -> {
+                stillSince = null
+                false
+            }
+            false -> {
+                val since = stillSince ?: now.also { stillSince = it }
+                now - since >= PARKED_AFTER_MILLIS
+            }
+            null -> {
+                stillSince = null
+                // Nothing known: parked, unless a moment ago the car was known to be moving.
+                parkedNow || lastSpeedKnown.let { it == null || now - it >= UNKNOWN_AFTER_MILLIS }
+            }
+        }
+        if (next == parkedNow) return
+        parkedNow = next
+        main.post { parked = next }
+    }
+
     /** One sample a second, so a chart of the last [HISTORY_CAPACITY] seconds stays small. */
     private fun sampleHistory(now: Long) {
         if (now - lastHistoryMillis < HISTORY_STEP_MILLIS) return
@@ -276,9 +393,12 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
             logThrottled("insight: snapshot failed: $it")
             return
         }
+        currentTripStartMillis = next.currentTrip?.startMillis
+        val nextSettings = insights.settings
         main.post {
             snapshot = next
             alerts = next.alerts
+            if (settings != nextSettings) settings = nextSettings
         }
     }
 
@@ -287,7 +407,11 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
             is InsightEvent.TripEnded -> {
                 log("insight: trip ended ${describe(event.trip)}")
                 dirty = true
-                worker.execute { save() }
+                worker.execute {
+                    save()
+                    publish(System.currentTimeMillis())
+                    main.post { onTripEnded?.invoke(event.trip) }
+                }
             }
             is InsightEvent.AlertRaised -> {
                 log("insight: alert ${event.alert.key} ${event.alert.level}: ${event.alert.title}: ${event.alert.message}")
@@ -301,17 +425,37 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
     }
 
     private fun describe(trip: TripSummary): String =
-        "%.1f km in %d min, max %.0f km/h, fuel %s L, coolant max %s, volts %s-%s".format(
+        ("%.1f km in %d min, max %.0f km/h, fuel %s L, coolant max %s, volts %s-%s, " +
+            "eco %s, hard brakes %s accels %s, cold revs %s, engine brake %s km, idle fuel %s L, max rpm %s").format(
             Locale.US, trip.distanceKm, trip.durationMillis / 60_000, trip.maxSpeedKmh,
             trip.fuelLiters?.let { "%.2f".format(Locale.US, it) } ?: "?",
             trip.maxCoolantC?.let { "%.0f".format(Locale.US, it) } ?: "?",
             trip.minVolts?.let { "%.1f".format(Locale.US, it) } ?: "?",
             trip.maxVolts?.let { "%.1f".format(Locale.US, it) } ?: "?",
+            trip.ecoScore ?: "?", trip.hardBrakes ?: "?", trip.hardAccels ?: "?", trip.coldEngineRevs ?: "?",
+            trip.engineBrakeKm?.let { "%.2f".format(Locale.US, it) } ?: "?",
+            trip.idleFuelLiters?.let { "%.2f".format(Locale.US, it) } ?: "?",
+            trip.maxRpm?.let { "%.0f".format(Locale.US, it) } ?: "?",
         )
 
     companion object {
         const val STATE_FILE = "car-insights.txt"
         const val BACKUP_DIR = "car-insights-backup"
+        const val MARKS_DIR = "marks"
+
+        /** `files/marks/`: the black-box CSVs of [markEvent]. */
+        fun marksDirectory(context: Context): File = File(context.filesDir, MARKS_DIR)
+
+        private const val MARK_WINDOW_MILLIS = 3 * 60_000L
+        private const val MAX_MARKS = 200
+        private const val SPEED_PID = 0x0D
+        private const val PARKED_AFTER_MILLIS = 3_000L
+        private const val UNKNOWN_AFTER_MILLIS = 60_000L
+        private const val OBD_SPEED_FRESH_MILLIS = 5_000L
+        private const val GPS_SPEED_FRESH_MILLIS = 5_000L
+
+        /** GPS speed wanders a few km/h standing still. */
+        private const val GPS_MOVING_KMH = 5.0
         private const val BACKUP_DAYS = 14
         // Today's copy is refreshed at most every 10 min, so it follows the day's drives.
         private const val BACKUP_REFRESH_MILLIS = 10 * 60_000L
@@ -320,8 +464,8 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
         private const val INSIGHT_TICK_MILLIS = 10_000L
         private const val HISTORY_STEP_MILLIS = 1_000L
 
-        /** 10 minutes, the window the charts show. */
-        private const val HISTORY_CAPACITY = 600
+        /** 20 minutes, the longest window the charts and the alert cards show. */
+        private const val HISTORY_CAPACITY = 1_200
         private const val IDLE_PUBLISH_MILLIS = 15_000L
     }
 }
