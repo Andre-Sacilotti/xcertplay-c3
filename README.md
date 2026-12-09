@@ -180,6 +180,7 @@ adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_pr
 
 - **CarPlay stack:** [xcertplay](https://github.com/shilapi/xcertplay) by shilapi, licensed **GPL-3.0**. Its original README is kept in [`docs/upstream/`](docs/upstream/README.md).
 - **This fork:** also **GPL-3.0** (see [LICENSE](LICENSE)).
+- **Fuel stations:** positions from © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The extract in `common/src/main/assets/fuel_stations_br.tsv.gz` is offered under the same terms; see `common/src/main/assets/licenses/OpenStreetMap-ODbL.txt`.
 - **Fonts:** [Fraunces](https://github.com/undercasetype/Fraunces) and [Inter](https://github.com/rsms/inter), under the SIL Open Font License 1.1. The license texts are in `common/src/main/assets/licenses/`.
 
 This is a personal hobby project. It is not affiliated with Apple Inc., Stellantis or Citroën. CarPlay and iPhone are trademarks of Apple Inc. Use it at your own risk, and don't fiddle with the screen while driving.

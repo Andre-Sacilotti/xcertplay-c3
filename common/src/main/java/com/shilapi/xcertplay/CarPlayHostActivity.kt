@@ -221,7 +221,6 @@ import com.shilapi.xcertplay.car.PlaceNames
 import com.shilapi.xcertplay.car.TripTrackRecorder
 import com.shilapi.xcertplay.car.UsbStickSync
 import com.shilapi.xcertplay.obd.insight.AlertLevel
-import com.shilapi.xcertplay.ui.car.AlertCard
 import com.shilapi.xcertplay.ui.car.CarFormat
 import com.shilapi.xcertplay.ui.car.CarPanel
 import com.shilapi.xcertplay.ui.car.FuelSettings
@@ -770,6 +769,12 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun mechanicReportFile() = java.io.File(filesDir, "mecanico.txt")
 
+    /** Abastecer 3, the refuel form of the car screens (from the old car panel and fuel settings). */
+    private fun openRefuelForm() {
+        dashNav.closeAll()
+        dashNav.open(com.shilapi.xcertplay.ui.dash.DashRoute.RefuelForm)
+    }
+
     /**
      * The strip beside CarPlay (ui/dash/strip): its side and width in pixels while the active
      * view area is the strip's, which leaves that column out of CarPlay's safe area; null otherwise.
@@ -813,7 +818,6 @@ class CarPlayHostActivity : ComponentActivity() {
     private var mediaWatch: BroadcastReceiver? = null
     /** The car panel over CarPlay or the home screen (CarPlay's car icon, or the home button). */
     private var carPanelOpen by mutableStateOf(false)
-    private var refuelFormOpen by mutableStateOf(false)
     private var themeChoice by mutableStateOf(ThemeChoice.AUTO)
     private val forkPrefs by lazy { getSharedPreferences(FORK_PREFS, MODE_PRIVATE) }
     private val themeTicker = object : Runnable {
@@ -3641,7 +3645,10 @@ class CarPlayHostActivity : ComponentActivity() {
                 snapshot = snapshot,
                 history = insightsHost.chartHistory,
                 onClose = { carPanelOpen = false },
-                onRefuel = { refuelFormOpen = true },
+                onRefuel = {
+                    carPanelOpen = false
+                    openRefuelForm()
+                },
                 onDismissAlert = { insightsHost.dismiss(it.key) },
                 onOpenSettings = {
                     carPanelOpen = false
@@ -3649,51 +3656,9 @@ class CarPlayHostActivity : ComponentActivity() {
                     settingsCategory = SettingsCategory.FUEL
                 },
             )
-        } else if (!menuOpen && !stripDrawn()) {
-            // Over CarPlay or the home screen only warnings and critical alerts; info waits for the panel.
-            // With the strip beside CarPlay they take the strip over instead (Faixa 4).
-            insightsHost.alerts.firstOrNull { it.level != AlertLevel.INFO }?.let { alert ->
-                AlertCard(
-                    alert,
-                    onDismiss = { insightsHost.dismiss(alert.key) },
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp).widthIn(max = 760.dp),
-                )
-            }
         }
-        if (refuelFormOpen) {
-            RefuelForm(
-                snapshot = snapshot,
-                onDismiss = { refuelFormOpen = false },
-                onSave = { refuel, typedOdometer ->
-                    typedOdometer?.let(insightsHost::setOdometer)
-                    insightsHost.addRefuel(refuel)
-                    refuelFormOpen = false
-                },
-            )
-        }
-        val suspected = insightsHost.refuelSuspected
-        val stopped = (carObd.live.firstOrNull { it.pid == 0x0D }?.value ?: 0.0) < 3.0
-        if (suspected != null && !refuelFormOpen && stopped) {
-            AlertDialog(
-                onDismissRequest = { insightsHost.refuelSuspected = null },
-                title = { Text(tr("car.refuel.suspected.title")) },
-                text = {
-                    Text(
-                        tr(
-                            "car.refuel.suspected.body",
-                            "before" to suspected.levelBeforePercent.roundToInt(),
-                            "after" to suspected.levelAfterPercent.roundToInt(),
-                        ),
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { insightsHost.refuelSuspected = null; refuelFormOpen = true }) { Text(tr("car.refuel.button")) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { insightsHost.refuelSuspected = null }) { Text(tr("car.refuel.suspected.no")) }
-                },
-            )
-        }
+        // Alert banners and cards, the "Abasteceu?" question and the refuel form are the car
+        // screens' now (ui/dash/alerts and ui/dash/refuel, drawn by DashLayer).
         stickSync.offer?.let { offer ->
             AlertDialog(
                 onDismissRequest = {},
@@ -4236,7 +4201,10 @@ class CarPlayHostActivity : ComponentActivity() {
                     }
                     SettingsCategory.FUEL -> FuelSettings(
                         snapshot = insightsHost.snapshot,
-                        onRefuel = { refuelFormOpen = true },
+                        onRefuel = {
+                            cancelSettingsEdits()
+                            openRefuelForm()
+                        },
                         onDeleteRefuel = { insightsHost.deleteRefuel(it.atMillis) },
                     )
                     SettingsCategory.MAINTENANCE -> MaintenanceSettings(
