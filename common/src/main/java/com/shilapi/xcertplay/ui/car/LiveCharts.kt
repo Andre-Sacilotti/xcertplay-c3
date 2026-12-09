@@ -40,8 +40,8 @@ private data class ChartSpec(
 )
 
 private val CHARTS = listOf(
-    // 105 °C is where this C3's fan starts (stage 2, measured); 108 is the warning.
-    ChartSpec(0x05, 30f, 120f, refs = listOf(105f, 108f), badHigh = 108f),
+    // 105 °C is where this C3's fan starts (stage 2, measured); 110 is the warning.
+    ChartSpec(0x05, 30f, 120f, refs = listOf(105f, 110f), badHigh = 110f),
     ChartSpec(ObdPids.BATTERY_VOLTAGE, 10f, 16f, refs = listOf(12.8f, 15f), badHigh = 15f, badLow = 12.8f),
     ChartSpec(0x0C, 0f, 6_000f),
     ChartSpec(0x0D, 0f, 140f),

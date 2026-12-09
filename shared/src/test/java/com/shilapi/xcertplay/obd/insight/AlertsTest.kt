@@ -124,7 +124,7 @@ class AlertsTest {
     }
 
     @Test fun liveAlertsEndWithTheTrip() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         feed.drive(12, kmh = 0.0, rpm = 850.0, extra = mapOf(COOLANT to 108.0))
         assertEquals(listOf("COOLANT_HIGH"), feed.alertKeys())
         feed.park(61)
@@ -314,7 +314,7 @@ class AlertsTest {
     }
 
     @Test fun alertsSortMostSevereFirst() {
-        val feed = Feed()
+        val feed = feedWithPinnedCoolant()
         feed.insights.setOdometer(20_000.0, feed.now)
         feed.insights.markMaintenanceDone("oil", 14_000.0, feed.now)
         feed.insights.onDtcs(listOf("P0420"), milOn = false, feed.now)

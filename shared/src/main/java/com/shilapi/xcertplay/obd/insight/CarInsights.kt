@@ -26,10 +26,10 @@ data class VehicleSpec(
 )
 
 data class AlertThresholds(
-    val coolantWarnC: Double = 108.0,
-    val coolantCriticalC: Double = 112.0,
+    val coolantWarnC: Double = 110.0,
+    val coolantCriticalC: Double = 115.0,
     /** Stopped with the engine running at or above this: the radiator fan may not be switching on. */
-    val fanSuspectC: Double = 106.0,
+    val fanSuspectC: Double = 107.0,
     /** Engine running, battery below this: the alternator is not charging. */
     val chargingLowVolts: Double = 12.8,
     val chargingHighVolts: Double = 15.0,
@@ -231,20 +231,21 @@ class CarInsights(settings: InsightSettings = InsightSettings()) {
     fun updateSettings(settings: InsightSettings): Unit = update { it.updateSettings(settings) }
 
     /**
-     * The first build shipped coolant thresholds from before this car's fan was measured
-     * (warning 105, critical 110, fan 103). The C3's fan starts at 104-105 °C, so those fired in
-     * normal traffic. Moves exactly those three values to the measured ones; any other setting,
-     * including one the user changed, is left alone. Returns true when it changed something.
+     * Coolant thresholds from before this car was driven. The C3's fan starts at 104-105 °C and
+     * the coolant reached 108 °C for 9 s in normal traffic, so the first build's 105/110/103 and
+     * the second's 108/112/106 both risked a false alarm. Moves exactly those two sets to the
+     * calibrated 110/115/107; any other setting, including one the user changed, is left alone.
+     * Returns true when it changed something.
      */
     fun migrateLegacyCoolantThresholds(): Boolean {
         val current = settings
         val thresholds = current.thresholds
-        if (thresholds.coolantWarnC != 105.0 || thresholds.coolantCriticalC != 110.0 || thresholds.fanSuspectC != 103.0) {
-            return false
-        }
+        val legacy = (thresholds.coolantWarnC == 105.0 && thresholds.coolantCriticalC == 110.0 && thresholds.fanSuspectC == 103.0) ||
+            (thresholds.coolantWarnC == 108.0 && thresholds.coolantCriticalC == 112.0 && thresholds.fanSuspectC == 106.0)
+        if (!legacy) return false
         updateSettings(
             current.copy(
-                thresholds = thresholds.copy(coolantWarnC = 108.0, coolantCriticalC = 112.0, fanSuspectC = 106.0),
+                thresholds = thresholds.copy(coolantWarnC = 110.0, coolantCriticalC = 115.0, fanSuspectC = 107.0),
             ),
         )
         return true

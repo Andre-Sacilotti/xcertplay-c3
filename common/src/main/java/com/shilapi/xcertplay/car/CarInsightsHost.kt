@@ -73,7 +73,7 @@ class CarInsightsHost(context: Context, private val log: (String) -> Unit) : Car
                     .onFailure { log("insight: restore failed: $it") }
             }
             if (insights.migrateLegacyCoolantThresholds()) {
-                log("insight: coolant thresholds updated to the measured fan: warn 108, critical 112, fan 106 °C")
+                log("insight: coolant thresholds updated to the measured fan: warn 110, critical 115, fan 107 °C")
                 save()
             }
             publish(now)

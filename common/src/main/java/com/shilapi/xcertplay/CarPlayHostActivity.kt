@@ -3244,6 +3244,15 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun initializeSessionLog() {
         val baseDirectory = getExternalFilesDir(null) ?: filesDir
         val logFile = File(File(baseDirectory, "logs"), "xcertplay.log")
+        // The log restarts each app start (the head unit power-cycles often). Keep the previous
+        // session next to it, since the drive that just ended is usually the one being diagnosed.
+        runCatching {
+            if (logFile.isFile) {
+                val previous = File(logFile.parentFile, "xcertplay-prev.log")
+                previous.delete()
+                if (!logFile.renameTo(previous)) logFile.delete()
+            }
+        }
         sessionLog.start(
             logFile,
             "xcertplay log started " +

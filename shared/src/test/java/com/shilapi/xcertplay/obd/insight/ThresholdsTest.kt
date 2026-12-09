@@ -9,9 +9,9 @@ import org.junit.Test
 class ThresholdsTest {
     @Test fun defaultsSitAboveTheMeasuredFan() {
         val thresholds = AlertThresholds()
-        assertEquals(108.0, thresholds.coolantWarnC, 0.0)
-        assertEquals(112.0, thresholds.coolantCriticalC, 0.0)
-        assertEquals(106.0, thresholds.fanSuspectC, 0.0)
+        assertEquals(110.0, thresholds.coolantWarnC, 0.0)
+        assertEquals(115.0, thresholds.coolantCriticalC, 0.0)
+        assertEquals(107.0, thresholds.fanSuspectC, 0.0)
     }
 
     @Test fun legacyValuesFromTheFirstBuildMoveToTheMeasuredOnes() {
@@ -21,11 +21,23 @@ class ThresholdsTest {
             ),
         )
         assertTrue(legacy.migrateLegacyCoolantThresholds())
-        assertEquals(108.0, legacy.settings.thresholds.coolantWarnC, 0.0)
-        assertEquals(112.0, legacy.settings.thresholds.coolantCriticalC, 0.0)
-        assertEquals(106.0, legacy.settings.thresholds.fanSuspectC, 0.0)
+        assertEquals(110.0, legacy.settings.thresholds.coolantWarnC, 0.0)
+        assertEquals(115.0, legacy.settings.thresholds.coolantCriticalC, 0.0)
+        assertEquals(107.0, legacy.settings.thresholds.fanSuspectC, 0.0)
         // Running it again does nothing.
         assertFalse(legacy.migrateLegacyCoolantThresholds())
+    }
+
+    @Test fun theSecondBuildValuesAlsoMoveToTheCalibratedOnes() {
+        val second = CarInsights(
+            InsightSettings(
+                thresholds = AlertThresholds(coolantWarnC = 108.0, coolantCriticalC = 112.0, fanSuspectC = 106.0),
+            ),
+        )
+        assertTrue(second.migrateLegacyCoolantThresholds())
+        assertEquals(110.0, second.settings.thresholds.coolantWarnC, 0.0)
+        assertEquals(115.0, second.settings.thresholds.coolantCriticalC, 0.0)
+        assertEquals(107.0, second.settings.thresholds.fanSuspectC, 0.0)
     }
 
     @Test fun aCustomSettingIsLeftAlone() {
