@@ -10,9 +10,15 @@ class MaintenanceTest {
 
     @Test fun defaultsForTheC3() {
         val statuses = Feed().snapshot().maintenance
-        assertEquals(listOf("oil", "air_filter", "fuel_filter", "spark_plugs", "timing_belt", "brake_fluid", "coolant"), statuses.map { it.item.id })
-        assertEquals(listOf(5_000.0, 10_000.0, 10_000.0, 20_000.0, 50_000.0, null, 40_000.0), statuses.map { it.item.intervalKm })
-        assertEquals(listOf(6, 12, 12, null, 48, 24, 24), statuses.map { it.item.intervalMonths })
+        assertEquals(
+            listOf("oil", "air_filter", "fuel_filter", "spark_plugs", "timing_belt", "brake_fluid", "coolant", "tire_pressure", "cold_start_tank"),
+            statuses.map { it.item.id },
+        )
+        assertEquals(listOf(5_000.0, 10_000.0, 10_000.0, 20_000.0, 50_000.0, null, 40_000.0, null, null), statuses.map { it.item.intervalKm })
+        assertEquals(listOf(6, 12, 12, null, 48, 24, 24, null, null), statuses.map { it.item.intervalMonths })
+        assertEquals(listOf(null, null, null, null, null, null, null, 30, 30), statuses.map { it.item.intervalDays })
+        assertEquals("Calibragem dos pneus", statuses[7].item.name)
+        assertEquals("Tanquinho de partida a frio", statuses[8].item.name)
         assertEquals("Correia dentada", statuses[4].item.name)
         // Never done: nothing to count from.
         assertTrue(statuses.all { it.remainingKm == null && it.remainingDays == null && !it.due && !it.soon })
@@ -77,6 +83,6 @@ class MaintenanceTest {
         feed.insights.updateMaintenanceItem(MaintenanceItem("tires", "Pneus", 40_000.0, null, 30_000.0, null))
         assertEquals("tires", feed.snapshot().maintenance.last().item.id)
         feed.insights.markMaintenanceDone("nope", 1.0, feed.now)
-        assertEquals(8, feed.snapshot().maintenance.size)
+        assertEquals(10, feed.snapshot().maintenance.size)
     }
 }

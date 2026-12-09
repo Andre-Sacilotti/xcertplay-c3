@@ -54,6 +54,14 @@ class CarInsightsSimulatorTest {
         assertTrue("km/L $kmPerLiter", kmPerLiter in 7.0..14.0)
         assertTrue("coolant ${trip.maxCoolantC}", trip.maxCoolantC!! in 80.0..95.0)
         assertTrue("volts ${trip.minVolts}..${trip.maxVolts}", trip.minVolts!! > 13.5 && trip.maxVolts!! < 14.5)
+        // A calm loop around the block: 4-5 km/h per second at most, never above ~2 400 rpm.
+        assertEquals(0, trip.hardBrakes)
+        assertEquals(0, trip.hardAccels)
+        assertEquals(0, trip.coldEngineRevs)
+        assertTrue("max rpm ${trip.maxRpm}", trip.maxRpm!! in 2_000.0..2_500.0)
+        assertTrue("eco ${trip.ecoScore}", trip.ecoScore!! in 70..100)
+        assertTrue("idle fuel ${trip.idleFuelLiters}", trip.idleFuelLiters!! > 0 && trip.idleFuelLiters!! < trip.fuelLiters!!)
+        assertTrue("engine brake ${trip.engineBrakeKm}", trip.engineBrakeKm!! in 0.0..1.0)
 
         val snapshot = drive.insights.snapshot(drive.endMillis)
         assertEquals(trip, snapshot.lastTrip)
@@ -62,6 +70,7 @@ class CarInsightsSimulatorTest {
         assertEquals(10.2, crank.minVolts, 0.05)
         assertEquals(12.4, crank.restingVolts!!, 0.05)
         assertEquals(12.4, snapshot.restingVolts!!, 0.05)
+        assertEquals((trip.movingMillis + trip.idleMillis) / 3_600_000.0, snapshot.engineHours, 0.01)
         // The C3's stored P0480 (lamp off) is reported once; nothing about the engine itself.
         assertEquals(listOf("CHECK_ENGINE"), snapshot.alerts.map { it.key })
         assertTrue(drive.events.none { it is InsightEvent.AlertRaised && it.alert.kind != AlertKind.CHECK_ENGINE })

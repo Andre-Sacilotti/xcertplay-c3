@@ -22,6 +22,8 @@ internal class RefuelAnalysis(
     /** Measured over estimated litres, oldest interval first. */
     val ratios: List<Double>,
     val kmPerLiter: Map<FuelType, Double>,
+    /** Every full-to-full interval, oldest first. */
+    val tanks: List<TankInterval> = emptyList(),
 )
 
 /** Refuel arithmetic: the virtual tank, the fuel-model calibration and etanol vs gasolina. Pure functions. */
@@ -89,10 +91,14 @@ internal object FuelBook {
      * km/L over the interval (floored at [FLOOR_KM_PER_LITER]), and must reach half of that; the
      * ratio must also be plausible. Per-fuel km/L uses intervals where one fuel was at least
      * 80 % of the litres, over the last three such intervals.
+     *
+     * Every interval with litres and distance also becomes a [TankInterval], with the app's own
+     * estimate at the calibration it had then ([defaultCalibration] before any ratio).
      */
-    fun analyse(records: List<RefuelRecord>): RefuelAnalysis {
+    fun analyse(records: List<RefuelRecord>, defaultCalibration: Double = 1.0): RefuelAnalysis {
         val ratios = ArrayList<Double>()
         val economy = HashMap<FuelType, MutableList<Pair<Double, Double>>>()
+        val tanks = ArrayList<TankInterval>()
         val fulls = records.indices.filter { records[it].refuel.fullTank }
         for (k in 1 until fulls.size) {
             val first = records[fulls[k - 1]]
@@ -100,15 +106,30 @@ internal object FuelBook {
             val between = records.subList(fulls[k - 1] + 1, fulls[k] + 1)
             val seenKm = second.kmAt - first.kmAt
             val odometerKm = first.refuel.odometerKm?.let { a -> second.refuel.odometerKm?.let { b -> b - a } } ?: seenKm
-            if (odometerKm < MIN_INTERVAL_KM) continue
             val measured = between.sumOf { it.refuel.liters.coerceAtLeast(0.0) }
-            if (measured <= 0) continue
-
+            if (measured <= 0 || odometerKm <= 0) continue
             val byFuel = between.groupBy { it.refuel.fuel }.mapValues { (_, list) -> list.sumOf { it.refuel.liters.coerceAtLeast(0.0) } }
             val main = byFuel.maxByOrNull { it.value }!!
+            val estimated = second.rawLitersAt - first.rawLitersAt
+            val calibrationThen = if (ratios.isEmpty()) defaultCalibration else calibration(ratios)
+            val long = odometerKm >= MIN_INTERVAL_KM
+            tanks.add(
+                TankInterval(
+                    startMillis = first.refuel.atMillis,
+                    endMillis = second.refuel.atMillis,
+                    distanceKm = odometerKm,
+                    liters = measured,
+                    costReais = between.sumOf { it.refuel.totalReais.coerceAtLeast(0.0) },
+                    fuel = main.key,
+                    fuelShare = main.value / measured,
+                    kmPerLiter = odometerKm / measured,
+                    estimatedKmPerLiter = if (estimated > 0 && seenKm > 0) seenKm / (estimated * calibrationThen) else null,
+                    counted = long && main.value >= SINGLE_FUEL_SHARE * measured,
+                ),
+            )
+            if (!long) continue
             if (main.value >= SINGLE_FUEL_SHARE * measured) economy.getOrPut(main.key) { ArrayList() }.add(odometerKm to measured)
 
-            val estimated = second.rawLitersAt - first.rawLitersAt
             if (estimated <= 0) continue
             val implied = odometerKm / max(seenKm / estimated, FLOOR_KM_PER_LITER)
             if (estimated < MIN_SEEN_SHARE * implied) continue
@@ -119,7 +140,7 @@ internal object FuelBook {
             val recent = samples.takeLast(CALIBRATION_WINDOW)
             recent.sumOf { it.first } / recent.sumOf { it.second }
         }
-        return RefuelAnalysis(ratios, kmPerLiter)
+        return RefuelAnalysis(ratios, kmPerLiter, tanks)
     }
 
     /** Median of the last three ratios, clamped: one odd refuel moves nothing on its own. */
@@ -149,7 +170,7 @@ internal object FuelBook {
         return FuelComparison(etanolPrice, gasolinaPrice, etanol, gasolina, ratio, measured, cheaper, etanolCost, gasolinaCost)
     }
 
-    private fun newestPrice(records: List<RefuelRecord>, fuel: FuelType): Double? {
+    fun newestPrice(records: List<RefuelRecord>, fuel: FuelType): Double? {
         var best: Pair<Long, Double>? = null
         for (record in records) {
             val refuel = record.refuel

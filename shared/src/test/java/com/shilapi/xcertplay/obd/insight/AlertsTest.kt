@@ -240,7 +240,7 @@ class AlertsTest {
         assertEquals(AlertKind.CHECK_ENGINE, first.kind)
         assertEquals(AlertLevel.WARNING, first.level)
         assertEquals("Falha registrada no motor", first.title)
-        assertEquals("A central do motor registrou o código P0480: vale levar o carro a uma oficina para diagnóstico.", first.message)
+        assertEquals("A central do motor registrou o código P0480 (comando da 1ª velocidade da ventoinha do radiador): vale levar o carro a uma oficina para diagnóstico.", first.message)
         feed.insights.onDtcs(listOf("P0480"), milOn = false, feed.now)
         assertEquals(1, feed.raised().size)
         // With the lamp off a dismissal acknowledges the codes: an old stored code does not come back.
@@ -250,7 +250,7 @@ class AlertsTest {
         assertEquals(emptyList<String>(), feed.alertKeys())
         // A new code raises it again, listing all of them.
         feed.insights.onDtcs(listOf("P0480", " p0171"), milOn = false, feed.now)
-        assertEquals("A central do motor registrou os códigos P0480, P0171: vale levar o carro a uma oficina para diagnóstico.", feed.alerts().single().message)
+        assertEquals("A central do motor registrou os códigos P0480 (comando da 1ª velocidade da ventoinha do radiador), P0171 (mistura pobre): vale levar o carro a uma oficina para diagnóstico.", feed.alerts().single().message)
         assertEquals(2, feed.raised().size)
         feed.insights.onDtcs(emptyList(), milOn = false, feed.now)
         assertEquals(emptyList<String>(), feed.alertKeys())
@@ -258,7 +258,7 @@ class AlertsTest {
         feed.insights.onDtcs(listOf("P0480"), milOn = true, feed.now)
         val lamp = feed.alerts().single()
         assertEquals("Luz de injeção acesa", lamp.title)
-        assertEquals("A central do motor acendeu a luz de injeção com o código P0480: leve o carro a uma oficina para diagnóstico.", lamp.message)
+        assertEquals("A central do motor acendeu a luz de injeção com o código P0480 (comando da 1ª velocidade da ventoinha do radiador): leve o carro a uma oficina para diagnóstico.", lamp.message)
         // Dismissed with the lamp on: back after 30 minutes.
         feed.insights.dismiss("CHECK_ENGINE", feed.now)
         feed.advance(29 * MINUTE)

@@ -32,10 +32,13 @@ class ElmSimulator(
     private val delayScale: Double = 1.0,
 ) {
     enum class Profile {
-        /** Citroën C3 1.4 flex 2009, Bosch ME7: KWP2000 fast init, ~120 ms per request, P0480 stored. */
+        /**
+         * Citroën C3 1.4 flex 2009, Bosch ME7: KWP2000 fast init, ~120 ms per request, P0480 stored
+         * (lamp off) with its freeze frame, nothing pending.
+         */
         C3_KWP,
 
-        /** A CAN 11/500 car with an ECM and a TCM, multi-PID requests, VIN over ISO-TP, two DTCs. */
+        /** A CAN 11/500 car with an ECM and a TCM, multi-PID requests, VIN over ISO-TP, two DTCs (lamp on). */
         GENERIC_CAN,
 
         /** The C3 with the key out: the adapter answers, the ECU never does. */
@@ -62,6 +65,8 @@ class ElmSimulator(
         val requestMillis: Long,
         val stored: List<Int>,
         val milOnWithCodes: Boolean,
+        /** Mode 02 frame 0 for the first stored code: rpm, km/h, coolant °C, load %. */
+        val freezeFrame: DoubleArray,
         val ignitionOn: Boolean,
         val adapterDescription: String,
         val obdStandard: Int,
@@ -70,12 +75,15 @@ class ElmSimulator(
     private val car = when (profile) {
         Profile.GENERIC_CAN -> Car(
             "6", "ISO 15765-4 (CAN 11/500)", pids(CAN_PIDS), setOf(0x0D), mode09 = true, multiPid = true,
-            requestMillis = 40, stored = listOf(0x0171, 0x0420), milOnWithCodes = true, ignitionOn = true,
+            requestMillis = 40, stored = listOf(0x0171, 0x0420), milOnWithCodes = true,
+            freezeFrame = doubleArrayOf(2_300.0, 64.0, 91.0, 72.0), ignitionOn = true,
             adapterDescription = "?", obdStandard = 29,
         )
         else -> Car(
             "5", "ISO 14230-4 (KWP FAST)", pids(C3_PIDS), emptySet(), mode09 = false, multiPid = false,
-            requestMillis = 120, stored = listOf(0x0480), milOnWithCodes = false, ignitionOn = profile != Profile.IGNITION_OFF,
+            requestMillis = 120, stored = listOf(0x0480), milOnWithCodes = false,
+            // Stored idling hot in traffic, when the fan should have switched on.
+            freezeFrame = doubleArrayOf(860.0, 0.0, 104.0, 22.0), ignitionOn = profile != Profile.IGNITION_OFF,
             adapterDescription = "OBDII to RS232 Interpreter", obdStandard = 6,
         )
     }
@@ -92,8 +100,10 @@ class ElmSimulator(
     private var connected = false
     private var lastCommand = ""
 
-    // ECU memory.
+    // ECU memory: Mode 04 clears the codes, the freeze frame, the lamp distance and readiness together.
     private var stored = car.stored
+    private var pending = emptyList<Int>()
+    private var frozen: DoubleArray? = car.freezeFrame.takeIf { car.stored.isNotEmpty() }
     private var clearedAtMillis: Long? = null
 
     /** Serves one client: reads commands from [input], writes replies to [output] until EOF or close. Blocking. */
@@ -249,10 +259,13 @@ class ElmSimulator(
                 }
                 if (payload.size == 1) null else payload.toIntArray()
             }
+            0x02 -> freezeFrameReply(request)
             0x03 -> dtcReply(0x43, stored, can)
-            0x07 -> dtcReply(0x47, emptyList(), can)
+            0x07 -> dtcReply(0x47, pending, can)
             0x04 -> {
                 stored = emptyList()
+                pending = emptyList()
+                frozen = null
                 clearedAtMillis = clock()
                 intArrayOf(0x44)
             }
@@ -268,8 +281,36 @@ class ElmSimulator(
             0x03 -> intArrayOf(0x43, 0x00)
             0x07 -> intArrayOf(0x47, 0x00)
             0x04 -> intArrayOf(0x44)
+            0x02 -> if (request.size >= 2 && request[1] == 0x02) intArrayOf(0x42, 0x02, 0x00, 0x00, 0x00) else null
             else -> null
         }
+    }
+
+    /**
+     * Mode 02, frame 0 only: PID 00 the frozen PIDs, PID 02 the code behind the frame (0000 when
+     * none is stored), then the frozen values. The reply echoes the frame number.
+     */
+    private fun freezeFrameReply(request: IntArray): IntArray? {
+        if (request.size < 2) return null
+        val pid = request[1]
+        val frame = if (request.size >= 3) request[2] else 0
+        if (frame != 0) return null
+        val values = frozen
+        val data = when (pid) {
+            0x00 -> {
+                val bitmap = IntArray(4)
+                val frozenPids = if (values == null) listOf(0x02) else listOf(0x02, 0x04, 0x05, 0x0C, 0x0D)
+                for (frozenPid in frozenPids) bitmap[(frozenPid - 1) / 8] = bitmap[(frozenPid - 1) / 8] or (0x80 ushr ((frozenPid - 1) % 8))
+                bitmap
+            }
+            0x02 -> stored.firstOrNull()?.takeIf { values != null }?.let { intArrayOf(it shr 8, it and 0xFF) } ?: intArrayOf(0, 0)
+            0x0C -> values?.let { word(it[0] * 4) }
+            0x0D -> values?.let { byte(it[1]) }
+            0x05 -> values?.let { byte(it[2] + 40) }
+            0x04 -> values?.let { byte(it[3] * 255 / 100) }
+            else -> null
+        } ?: return null
+        return intArrayOf(0x42, pid, frame) + data
     }
 
     /** CAN: count byte, then codes. K-line: three codes per message, zero-padded, no count. */
@@ -346,7 +387,13 @@ class ElmSimulator(
         val mil = car.milOnWithCodes && codes > 0
         val sinceClear = clearedAtMillis?.let { (clock() - it) / 60_000 }
         return when (pid) {
-            0x01 -> intArrayOf((if (mil) 0x80 else 0) or codes, 0x07, if (car.protocol == "6") 0xE5 else 0x65, if (engine.coolant < 60) 0x25 else 0x05)
+            0x01 -> {
+                val monitors = if (car.protocol == "6") 0xE5 else 0x65
+                // A clear resets readiness: every monitor reruns its test, about ten minutes of driving here.
+                val relearning = clearedAtMillis?.let { clock() - it < READINESS_RELEARN_MILLIS } == true
+                val incomplete = if (relearning) monitors else if (engine.coolant < 60) 0x25 else 0x05
+                intArrayOf((if (mil) 0x80 else 0) or codes, 0x07, monitors, incomplete)
+            }
             0x03 -> intArrayOf(engine.fuelSystem, 0)
             0x04 -> byte(engine.load * 255 / 100)
             0x05 -> byte(engine.coolant + 40)
@@ -597,6 +644,7 @@ class ElmSimulator(
         const val CRANK_SECONDS = 1.0
         const val CRANK_VOLTS = 10.2
         const val TRAFFIC_STOP_SECONDS = 120.0
+        const val READINESS_RELEARN_MILLIS = 10 * 60_000L
         const val FAN_FAIL_PEAK_C = 113.0
         const val HEAT_SECONDS = 50.0
         const val COOL_SECONDS = 25.0

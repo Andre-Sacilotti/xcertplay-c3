@@ -1,7 +1,9 @@
 package com.shilapi.xcertplay.obd.insight
 
+import com.shilapi.xcertplay.obd.DtcReport
 import com.shilapi.xcertplay.obd.ObdPids
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * The state and rules behind [CarInsights]. Not thread-safe: the facade locks around it and hands
@@ -44,7 +46,25 @@ internal class InsightEngine(var settings: InsightSettings) {
     /** Latest time any call carried, for the calls that carry none. */
     var lastSeenMillis = 0L
 
+    /** Total time with the engine running. */
+    var engineRunMillis = 0L
+    val coolantHistogram = CoolantHistogram()
+
+    /** The last full code read. */
+    var diagnostics: DtcReport? = null
+
+    /** Start of the current stretch of driving for [AlertKind.DRIVING_BREAK]; null after a 15-minute stop. */
+    var drivingSinceMillis: Long? = null
+
+    /** The car has stood still (or the trip ended) since then; null while moving. */
+    var stoppedSinceMillis: Long? = null
+
     private var analysis = RefuelAnalysis(emptyList(), emptyMap())
+    private var efficiency = FuelEfficiency()
+    private var lastRpmMillis: Long? = null
+    private var lastRpmRunning = false
+    private var lastCoolantMillis: Long? = null
+    private var chargingIsCritical = false
     private var tankFill: TankFill? = null
     private var recentKmPerLiter: Double? = null
     private val readings = LatestReadings()
@@ -55,7 +75,8 @@ internal class InsightEngine(var settings: InsightSettings) {
     private val fanSuspect = Debounce(60_000)
     private val chargingLow = Debounce(30_000)
     private val chargingHigh = Debounce(10_000)
-    private val liveDebounces = listOf(coolantHigh, coolantCritical, fanSuspect, chargingLow, chargingHigh)
+    private val chargingCritical = Debounce(10_000)
+    private val liveDebounces = listOf(coolantHigh, coolantCritical, fanSuspect, chargingLow, chargingHigh, chargingCritical)
 
     init {
         Maintenance.DEFAULTS.forEach { maintenance[it.id] = it }
@@ -73,18 +94,25 @@ internal class InsightEngine(var settings: InsightSettings) {
         if (fromEcu) linkDownAt = null
         if (pid == RPM) onRpm(value, atMillis)
         val current = trip
+        var litersPerHour: Double? = null
         if (current != null && fromEcu) {
             current.lastReadingMillis = max(current.lastReadingMillis, atMillis)
-            val litersPerHour = FuelModel.litersPerHour(FuelModel.inputs(readings, atMillis), settings.spec, tankEthanolFraction(), 1.0)
+            litersPerHour = FuelModel.litersPerHour(FuelModel.inputs(readings, atMillis), settings.spec, tankEthanolFraction(), 1.0)
             rawLiters += current.addFuel(litersPerHour, atMillis)
         }
         when (pid) {
-            RPM -> trackEngineStop(value, atMillis)
-            SPEED -> onSpeed(value, atMillis)
+            RPM -> {
+                trackEngineStop(value, atMillis)
+                current?.addRpm(value)
+            }
+            SPEED -> onSpeed(value, atMillis, litersPerHour)
             COOLANT -> onCoolant(value, atMillis)
             ObdPids.BATTERY_VOLTAGE -> onVoltage(value, atMillis)
             FUEL_LEVEL -> onFuelLevel(value, atMillis)
             MONITOR_STATUS -> onMonitorStatus(value.toInt(), milOn, atMillis)
+        }
+        if (current != null && (pid == RPM || pid == LOAD)) {
+            current.checkColdRev(readings.fresh(RPM, atMillis), readings.fresh(LOAD, atMillis), readings.recent(COOLANT, atMillis, COOLANT_MAX_AGE_MILLIS), atMillis)
         }
         if (current != null && fromEcu) checkLowFuel(atMillis)
     }
@@ -94,16 +122,27 @@ internal class InsightEngine(var settings: InsightSettings) {
         linkDownAt = atMillis
         // Whatever was building up before the gap says nothing about after it.
         liveDebounces.forEach { it.reset() }
+        chargingIsCritical = false
+        lastRpmMillis = null
+        lastCoolantMillis = null
     }
 
     fun onTick(atMillis: Long) {
         seen(atMillis)
         endTripIfDue(atMillis)
         expireCrank(atMillis)
+        expireDrivingStretch(atMillis)
         refreshMaintenance(atMillis)
     }
 
     private fun onRpm(rpm: Double, atMillis: Long) {
+        val running = rpm > RUNNING_RPM
+        val last = lastRpmMillis
+        if (last != null && lastRpmRunning && running && atMillis > last) engineRunMillis += min(atMillis - last, Integrator.MAX_GAP_MILLIS)
+        if (last == null || atMillis >= last) {
+            lastRpmMillis = atMillis
+            lastRpmRunning = running
+        }
         runningSince = if (rpm > RUNNING_RPM) runningSince ?: atMillis else null
         battery.onRpm(rpm, atMillis)?.let { onCrank(it, atMillis) }
         if (rpm > RUNNING_RPM && trip == null) startTrip(atMillis)
@@ -119,14 +158,47 @@ internal class InsightEngine(var settings: InsightSettings) {
         if (atMillis - since >= ENGINE_OFF_END_MILLIS) endTrip(since)
     }
 
-    private fun onSpeed(kmh: Double, atMillis: Long) {
+    /** [litersPerHour]: the fuel model right now; about zero with the engine running is the deceleration fuel cut. */
+    private fun onSpeed(kmh: Double, atMillis: Long, litersPerHour: Double?) {
         val current = trip
-        if (current != null) integratedKm += current.addSpeed(kmh * settings.speedCorrection, atMillis, isRunning(atMillis))
+        if (current != null) {
+            val running = isRunning(atMillis)
+            val cut = running && litersPerHour != null && litersPerHour < FUEL_CUT_LITERS_PER_HOUR
+            integratedKm += current.addSpeed(kmh * settings.speedCorrection, atMillis, running, cut)
+            trackDrivingStretch(kmh, atMillis)
+        }
         checkFan(atMillis)
+    }
+
+    // ---- Driving break ----
+
+    /** A stretch of driving goes on through stops shorter than [BREAK_STOP_MILLIS]. */
+    private fun trackDrivingStretch(kmh: Double, atMillis: Long) {
+        if (kmh <= 0) {
+            if (stoppedSinceMillis == null) stoppedSinceMillis = atMillis
+            return
+        }
+        val stopped = stoppedSinceMillis
+        if (stopped != null && atMillis - stopped >= BREAK_STOP_MILLIS) drivingSinceMillis = null
+        stoppedSinceMillis = null
+        val since = drivingSinceMillis ?: atMillis.also { drivingSinceMillis = it }
+        if (settings.breakReminder && atMillis - since >= BREAK_AFTER_MILLIS) raise(AlertTexts.drivingBreak(atMillis))
+    }
+
+    private fun expireDrivingStretch(nowMillis: Long) {
+        val stopped = stoppedSinceMillis ?: return
+        if (nowMillis - stopped < BREAK_STOP_MILLIS) return
+        drivingSinceMillis = null
+        alerts.clear(AlertKind.DRIVING_BREAK.name)
     }
 
     private fun onCoolant(celsius: Double, atMillis: Long) {
         trip?.addCoolant(celsius)
+        val lastCoolant = lastCoolantMillis
+        if (lastCoolant != null && atMillis > lastCoolant && isRunning(atMillis)) {
+            coolantHistogram.add(celsius, min(atMillis - lastCoolant, CoolantHistogram.MAX_STEP_MILLIS))
+        }
+        if (lastCoolant == null || atMillis >= lastCoolant) lastCoolantMillis = atMillis
         val t = settings.thresholds
         hysteresis(AlertKind.COOLANT_CRITICAL, coolantCritical, celsius >= t.coolantCriticalC, celsius < t.coolantCriticalC - COOLANT_HYSTERESIS, atMillis) {
             AlertTexts.coolantCritical(celsius, atMillis)
@@ -157,9 +229,24 @@ internal class InsightEngine(var settings: InsightSettings) {
         val t = settings.thresholds
         // Right after a start the alternator ramps up and the battery recovers the start charge.
         val settled = running && runningSince?.let { atMillis - it >= CHARGING_SETTLE_MILLIS } == true
-        hysteresis(AlertKind.CHARGING_LOW, chargingLow, settled && volts < t.chargingLowVolts, running && volts >= t.chargingLowVolts + VOLTS_HYSTERESIS, atMillis) {
-            AlertTexts.chargingLow(volts, atMillis)
+        // Critical: well below the warning with the engine well above idle, where the alternator
+        // should charge best; it stays critical until the voltage recovers past the hysteresis.
+        val rpm = readings.fresh(RPM, atMillis)
+        val criticalNow = settled && volts < t.chargingCriticalVolts && rpm != null && rpm > CHARGING_CRITICAL_RPM
+        if (chargingCritical.held(criticalNow, atMillis)) {
+            chargingIsCritical = true
+        } else if (!running || volts >= t.chargingCriticalVolts + VOLTS_HYSTERESIS) {
+            chargingIsCritical = false
         }
+        val key = AlertKind.CHARGING_LOW.name
+        val levelBefore = alerts.active[key]?.level
+        if (chargingIsCritical && levelBefore == null) raise(AlertTexts.chargingLow(volts, atMillis, critical = true))
+        hysteresis(AlertKind.CHARGING_LOW, chargingLow, settled && volts < t.chargingLowVolts, running && volts >= t.chargingLowVolts + VOLTS_HYSTERESIS, atMillis) {
+            AlertTexts.chargingLow(volts, atMillis, chargingIsCritical)
+        }
+        // A warning turning critical is news: raised again, for the sound, even if it was dismissed.
+        val after = alerts.active[key]
+        if (levelBefore == AlertLevel.WARNING && after?.level == AlertLevel.CRITICAL) raise(after, renew = true)
         hysteresis(AlertKind.CHARGING_HIGH, chargingHigh, running && volts > t.chargingHighVolts, volts <= t.chargingHighVolts - VOLTS_HYSTERESIS, atMillis) {
             AlertTexts.chargingHigh(volts, atMillis)
         }
@@ -233,6 +320,12 @@ internal class InsightEngine(var settings: InsightSettings) {
         }
     }
 
+    /** A full read: kept as is, and its confirmed codes and lamp go through [onDtcs]. */
+    fun onDiagnostics(report: DtcReport) {
+        diagnostics = report
+        onDtcs(report.confirmedCodes, report.milOn, report.readAtMillis)
+    }
+
     private fun checkEngineAlert(atMillis: Long) =
         AlertTexts.checkEngine(milOn, currentDtcs, max(dtcCount ?: 0, currentDtcs.size), atMillis)
 
@@ -272,6 +365,8 @@ internal class InsightEngine(var settings: InsightSettings) {
             awaitingLevel = true
         }
         runningSince = null
+        chargingIsCritical = false
+        if (stoppedSinceMillis == null) stoppedSinceMillis = end
         // Engine alerts describe the drive; the next one raises them again if still true.
         liveDebounces.forEach { it.reset() }
         LIVE_ALERTS.forEach { alerts.clear(it.name) }
@@ -370,13 +465,20 @@ internal class InsightEngine(var settings: InsightSettings) {
 
     /** Rebuilds what follows from the saved state; after a restore or a settings change. */
     fun recompute() {
-        analysis = FuelBook.analyse(refuels)
+        // The calibration the app had before refuels refined it, for the tanks' own estimates.
+        analysis = FuelBook.analyse(refuels, if (calibratedFromRefuels) 1.0 else settings.fuelCalibration)
+        efficiency = History.efficiency(
+            analysis.tanks,
+            FuelBook.newestPrice(refuels, FuelType.GASOLINA),
+            FuelBook.newestPrice(refuels, FuelType.ETANOL),
+        )
         tankFill = FuelBook.fill(refuels, settings.spec, settings.fuelCalibration)
         recentKmPerLiter = recentKmPerLiter()
     }
 
     fun updateSettings(newSettings: InsightSettings) {
         settings = newSettings
+        if (!newSettings.breakReminder) alerts.clear(AlertKind.DRIVING_BREAK.name)
         recompute()
         checkLowFuel(lastSeenMillis)
         checkResting(lastSeenMillis)
@@ -473,6 +575,7 @@ internal class InsightEngine(var settings: InsightSettings) {
         seen(nowMillis)
         endTripIfDue(nowMillis)
         expireCrank(nowMillis)
+        expireDrivingStretch(nowMillis)
         refreshMaintenance(nowMillis)
         checkLowFuel(nowMillis)
         checkResting(nowMillis)
@@ -490,6 +593,7 @@ internal class InsightEngine(var settings: InsightSettings) {
             null
         }
         val odometer = odometerKm()
+        val allTrips = if (current != null) listOf(current) + trips else trips
         val crankExpired = alerts.active[AlertKind.CRANK_WEAK.name]?.let { nowMillis - it.sinceMillis >= CRANK_ALERT_MILLIS } == true
         return InsightSnapshot(
             odometerKm = odometer,
@@ -508,11 +612,20 @@ internal class InsightEngine(var settings: InsightSettings) {
             lastCrank = battery.lastCrank,
             restingVolts = battery.restingVolts,
             fuelLevelPercent = fuelLevel,
+            tanks = analysis.tanks.asReversed().toList(),
+            efficiency = efficiency,
+            week = History.weekTotals(allTrips, nowMillis),
+            spending = History.monthlySpend(refuels.map { it.refuel }, allTrips, nowMillis),
+            engineHours = engineRunMillis / 3_600_000.0,
+            coolantLearned = coolantHistogram.learned(),
+            diagnostics = diagnostics,
+            drivingSinceMillis = drivingSinceMillis,
         )
     }
 
     private companion object {
         const val MONITOR_STATUS = 0x01
+        const val LOAD = 0x04
         const val COOLANT = 0x05
         const val RPM = 0x0C
         const val SPEED = 0x0D
@@ -547,6 +660,12 @@ internal class InsightEngine(var settings: InsightSettings) {
         const val REFUEL_RISE_PERCENT = 8.0
         const val ECONOMY_MIN_SPEED_KMH = 5.0
         const val ECONOMY_MIN_LITERS_PER_HOUR = 0.05
+
+        /** Below this the model says the injectors are cut (it returns exactly 0 for a detected cut). */
+        const val FUEL_CUT_LITERS_PER_HOUR = 0.05
+        const val CHARGING_CRITICAL_RPM = 1_200.0
+        const val BREAK_AFTER_MILLIS = 2 * 3_600_000L
+        const val BREAK_STOP_MILLIS = 15 * 60_000L
 
         val LIVE_ALERTS = listOf(AlertKind.COOLANT_HIGH, AlertKind.COOLANT_CRITICAL, AlertKind.FAN_SUSPECT, AlertKind.CHARGING_LOW, AlertKind.CHARGING_HIGH)
         val MAINTENANCE_PREFIX = AlertKind.MAINTENANCE_DUE.name + ":"
