@@ -53,6 +53,7 @@ import com.shilapi.xcertplay.ui.dash.DashPreviewGroup
 import com.shilapi.xcertplay.ui.dash.DashRoute
 import com.shilapi.xcertplay.ui.dash.DashText
 import com.shilapi.xcertplay.ui.dash.LocalDashMetrics
+import com.shilapi.xcertplay.ui.dash.horizontalSwipe
 import com.shilapi.xcertplay.ui.dash.isParked
 import com.shilapi.xcertplay.ui.i18n.tr
 import java.util.Calendar
@@ -86,6 +87,15 @@ interface StripActions {
 
     /** Opens the legacy display settings, where the strip's switch and side also live. */
     fun openSettings() {}
+
+    /**
+     * The swipe toward the screen edge: CarPlay takes the whole screen at once (a live view-area
+     * switch), until a swipe in from that edge. The host also switches the view area.
+     */
+    fun hide() = StripSettings.changeHidden(true)
+
+    /** The swipe toward CarPlay opened Início over it (for the host's log). */
+    fun expanded() {}
 }
 
 /** Faixa 1–4 and the Abastecer 5 chip. Owned by the strip group. */
@@ -109,6 +119,33 @@ object StripRoutes {
                         env, side, (widthPx / density).dp, StripData.inputs(env),
                         mode = StripSettings.mode, onCycleMode = StripSettings::nextMode,
                     )
+                }
+            }
+        }
+    }
+
+    /**
+     * "Faixa escondida · …", for a few seconds after the strip is swiped away: at the bottom of the
+     * edge it went into, over CarPlay. It takes no touches, so CarPlay under it keeps working.
+     */
+    @Composable
+    fun HiddenHint(side: StripSide, modifier: Modifier = Modifier) {
+        val density = LocalResources.current.displayMetrics.density
+        val physical = remember(density) { Density(density, fontScale = 1f) }
+        CompositionLocalProvider(LocalDensity provides physical) {
+            BoxWithConstraints(modifier.fillMaxSize()) {
+                val m = remember(maxWidth, maxHeight) { DashMetrics.of(maxWidth, maxHeight) }
+                CompositionLocalProvider(LocalDashMetrics provides m) {
+                    val shape = androidx.compose.foundation.shape.RoundedCornerShape(m.d(16))
+                    Box(
+                        Modifier
+                            .align(if (side == StripSide.LEFT) Alignment.BottomStart else Alignment.BottomEnd)
+                            .padding(horizontal = m.d(120), vertical = m.d(28))
+                            .background(DashColors.Panel, shape)
+                            .padding(horizontal = m.d(20), vertical = m.d(16)),
+                    ) {
+                        BasicText(tr("dash.strip.hidden.hint"), style = DashText.body(18f), maxLines = 1)
+                    }
                 }
             }
         }
@@ -156,8 +193,21 @@ object StripRoutes {
             marked = marked,
         )
         val start = side == StripSide.LEFT
+        // Toward the screen edge hides the strip; toward CarPlay opens Início over it.
+        val hide = { env.strip.hide() }
+        val expand = {
+            env.nav.closeAll()
+            env.nav.open(DashRoute.Home)
+            env.strip.expanded()
+        }
         Box(Modifier.fillMaxSize()) {
-            StripPanel(view, side, handlers, Modifier.width(stripWidth).align(if (start) Alignment.TopStart else Alignment.TopEnd))
+            StripPanel(
+                view, side, handlers,
+                Modifier
+                    .width(stripWidth)
+                    .align(if (start) Alignment.TopStart else Alignment.TopEnd)
+                    .horizontalSwipe(onSwipeLeft = if (start) hide else expand, onSwipeRight = if (start) expand else hide),
+            )
             if (toast > 0) {
                 val beside = stripWidth + m.d(16)
                 val edge = if (start) Modifier.padding(start = beside) else Modifier.padding(end = beside)

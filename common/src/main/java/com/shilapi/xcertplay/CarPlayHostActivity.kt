@@ -128,6 +128,7 @@ import com.shilapi.xcertplay.airplay.AirPlayPhysicalSizeMm
 import com.shilapi.xcertplay.airplay.CarPlayDisplayScale
 import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
 import com.shilapi.xcertplay.airplay.AirPlayViewArea
+import com.shilapi.xcertplay.ui.dash.horizontalSwipe
 import com.shilapi.xcertplay.ui.dash.strip.StripGeometry
 import com.shilapi.xcertplay.ui.dash.strip.StripSettings
 import com.shilapi.xcertplay.ui.dash.strip.StripSide
@@ -713,6 +714,8 @@ class CarPlayHostActivity : ComponentActivity() {
         }
 
         override fun gpsStatus(): com.shilapi.xcertplay.ui.dash.home.HomeGpsStatus? = gnssDiagnostics?.homeStatus()
+
+        override fun overCarPlay(): Boolean = mainStreamActive
     }
 
     /** Ajustes: the old settings, permissions, the adapter finder, the log, the stick and updates. */
@@ -781,6 +784,15 @@ class CarPlayHostActivity : ComponentActivity() {
      */
     private var stripPlacement by mutableStateOf<Pair<StripSide, Int>?>(null)
 
+    /** When the strip was last swiped away (elapsedRealtime), for its short hint; 0 shows none. */
+    private var stripHintAt by mutableStateOf(0L)
+
+    /** The down of a touch at the hidden strip's edge, held back from CarPlay (see [stripEdgeTouch]). */
+    private var stripEdgeDown: MotionEvent? = null
+
+    /** The rest of a gesture that brought the strip back: CarPlay never saw its down. */
+    private var stripEdgeSwallow = false
+
     /** The strip's host callbacks: Siri, Marcar and its setting. */
     private val stripActions = object : com.shilapi.xcertplay.ui.dash.strip.StripActions {
         override fun visible(): Boolean = stripDrawn()
@@ -799,6 +811,15 @@ class CarPlayHostActivity : ComponentActivity() {
         override fun mark() {
             if (::insightsHost.isInitialized) insightsHost.markEvent()
         }
+
+        override fun hide() {
+            StripSettings.changeHidden(true)
+            appendLog("Strip hidden by a swipe")
+            applyStripSetting()
+            stripHintAt = android.os.SystemClock.elapsedRealtime()
+        }
+
+        override fun expanded() = appendLog("Strip expanded to Início")
 
         override fun setEnabled(on: Boolean) {
             StripSettings.changeEnabled(on)
@@ -1321,7 +1342,29 @@ class CarPlayHostActivity : ComponentActivity() {
         if (menuOpen) return
         dashNav.current?.let { route ->
             com.shilapi.xcertplay.ui.dash.DashSurface {
-                com.shilapi.xcertplay.ui.dash.DashRouteContent(route, env)
+                // Início opened from the strip: a swipe toward the strip's side goes back to CarPlay.
+                val back = if (route == com.shilapi.xcertplay.ui.dash.DashRoute.Home && mainStreamActive) {
+                    {
+                        dashNav.closeAll()
+                        appendLog("Início closed by a swipe")
+                    }
+                } else {
+                    null
+                }
+                val left = StripSettings.side == StripSide.LEFT
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (back == null) {
+                                Modifier
+                            } else {
+                                Modifier.horizontalSwipe(onSwipeLeft = back.takeIf { left }, onSwipeRight = back.takeIf { !left })
+                            },
+                        ),
+                ) {
+                    com.shilapi.xcertplay.ui.dash.DashRouteContent(route, env)
+                }
             }
         }
     }
@@ -2252,7 +2295,7 @@ class CarPlayHostActivity : ComponentActivity() {
             scaleTenths = displayScaleTenths,
             // Strip on: the strip's area of the current size is declared first (StripGeometry).
             // Off declares exactly what was declared before the strip existed.
-            strip = StripSettings.wantedSide,
+            strip = StripSettings.declaredSide,
             stripWidthPixels = StripGeometry.widthPx(size.width, size.height, resources.displayMetrics.density),
         ) { width, height -> AirPlayPersistence.loadSafeAreaRect(this, width, height) }
     }
@@ -2270,7 +2313,10 @@ class CarPlayHostActivity : ComponentActivity() {
                 fps = fps,
                 safeAreaDrawOutside = safeAreaDrawOutside,
                 viewAreas = areas.areas,
-                initialViewArea = checkNotNull(areas.indexFor(size.width, size.height)),
+                // Hidden (swiped away): the plain twin of the strip's area, so CarPlay starts full screen.
+                initialViewArea = checkNotNull(areas.indexFor(size.width, size.height)).let { base ->
+                    areas.variant(base, StripSettings.wantedSide) ?: base
+                },
             )
         } else {
             val baseDisplay = AirPlayDisplayConfig(
@@ -3301,6 +3347,8 @@ class CarPlayHostActivity : ComponentActivity() {
             }
         }
 
+        if (!edgeSettingsGestureCaptured && !gestureSequenceActive && stripEdgeTouch(view, event)) return true
+
         if (edgeSettingsGestureCaptured) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_POINTER_DOWN -> edgeSettingsGestureEligible = false
@@ -3353,6 +3401,76 @@ class CarPlayHostActivity : ComponentActivity() {
             return true
         }
 
+        return forwardTouch(view, event)
+    }
+
+    /**
+     * With the strip hidden, a swipe in from its screen edge brings it back. A touch that starts
+     * within [STRIP_EDGE_DP] of that edge is held back from CarPlay until it is clearly that
+     * swipe; anything else reaches CarPlay from its start (a tap there arrives on release).
+     * True when it took [event].
+     */
+    private fun stripEdgeTouch(view: View, event: MotionEvent): Boolean {
+        if (stripEdgeSwallow) {
+            when (event.actionMasked) {
+                // A new gesture always starts fresh, even if the last one never ended.
+                MotionEvent.ACTION_DOWN -> stripEdgeSwallow = false
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    stripEdgeSwallow = false
+                    return true
+                }
+                else -> return true
+            }
+        }
+        val side = StripSettings.side
+        val held = stripEdgeDown
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            held?.recycle()
+            stripEdgeDown = null
+            val active = controller
+            val restorable = StripSettings.enabled && StripSettings.hidden && mainStreamActive && !carPanelOpen &&
+                dashNav.current == null && active != null && viewAreas?.variant(active.viewAreaIndex, side) != null
+            if (!restorable) return false
+            val edge = dp(STRIP_EDGE_DP)
+            val atEdge = if (side == StripSide.LEFT) event.x <= edge else event.x >= view.width - edge
+            if (!atEdge) return false
+            stripEdgeDown = MotionEvent.obtain(event)
+            return true
+        }
+        if (held == null) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val inward = (event.x - held.x) * if (side == StripSide.LEFT) 1f else -1f
+                val across = Math.abs(event.y - held.y)
+                val trigger = dp(STRIP_SWIPE_DP).toFloat()
+                if (inward >= trigger && inward >= across * 1.5f) {
+                    held.recycle()
+                    stripEdgeDown = null
+                    stripEdgeSwallow = true
+                    StripSettings.changeHidden(false)
+                    appendLog("Strip shown by a swipe from the edge")
+                    applyStripSetting()
+                    return true
+                }
+                // Still undecided while the finger stays near where it went down.
+                if (across < trigger && inward > -trigger) return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                held.recycle()
+                stripEdgeDown = null
+                return true
+            }
+        }
+        // Not the swipe (it moved elsewhere, lifted, or a second finger came): CarPlay gets the
+        // held down, then this event through the usual path.
+        stripEdgeDown = null
+        forwardTouch(view, held)
+        held.recycle()
+        return false
+    }
+
+    /** Sends [event] to CarPlay, mapped into the active view area. */
+    private fun forwardTouch(view: View, event: MotionEvent): Boolean {
         if (mainWebDisplay.enabled && !mainWebDisplay.preview) return true
         val placement = mainAreaPlacement(view.width, view.height)
         val contacts = if (placement == null) {
@@ -3906,6 +4024,8 @@ class CarPlayHostActivity : ComponentActivity() {
             if (mainStreamActive) {
                 technicalHomeVisible = false
                 classicHomeVisible = false
+                // Início left open from the strip would cover the phone's screen once it is back.
+                if (dashNav.current == com.shilapi.xcertplay.ui.dash.DashRoute.Home) dashNav.closeAll()
             }
         }
         val wireless = handshakeTimeline?.wireless ?: wirelessEnabled
@@ -3962,9 +4082,26 @@ class CarPlayHostActivity : ComponentActivity() {
             }
             // Under the legacy overlays (refuel form and prompts), which may span the strip's column.
             StripLayer()
+            StripHiddenHint()
             CarOverlays()
             DashLayer()
         }
+    }
+
+    /** A few seconds of "Faixa escondida · …" after the strip is swiped away. */
+    @Composable
+    private fun StripHiddenHint() {
+        val at = stripHintAt
+        if (at == 0L) return
+        LaunchedEffect(at) {
+            kotlinx.coroutines.delay(STRIP_HINT_MILLIS)
+            if (stripHintAt == at) stripHintAt = 0L
+        }
+        if (!StripSettings.hidden || !mainStreamActive || menuOpen) return
+        com.shilapi.xcertplay.ui.dash.strip.StripRoutes.HiddenHint(
+            StripSettings.side,
+            Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+        )
     }
 
     /** The strip beside CarPlay, over the video column its view area leaves free (StripGeometry). */
@@ -5590,6 +5727,10 @@ class CarPlayHostActivity : ComponentActivity() {
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
         const val THREE_FINGER_COUNT = 3
         const val THREE_FINGER_SWIPE_DISTANCE_DP = 72
+        /** Width of the screen edge a swipe in from brings the hidden strip back, and the swipe's length. */
+        const val STRIP_EDGE_DP = 24
+        const val STRIP_SWIPE_DP = 48
+        const val STRIP_HINT_MILLIS = 5_000L
         const val THREE_FINGER_SWIPE_DIRECTION_RATIO = 1.15f
         val TWO_PANE_MIN_WIDTH = 720.dp
         val CATEGORY_PANE_WIDTH = 320.dp

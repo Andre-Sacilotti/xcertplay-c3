@@ -1,6 +1,14 @@
 package com.shilapi.xcertplay.ui.dash.diagnostics
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import com.shilapi.xcertplay.car.CarInsightsHost
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,11 +49,31 @@ import com.shilapi.xcertplay.ui.dash.settings.readRate
 import com.shilapi.xcertplay.ui.i18n.tr
 import kotlin.math.abs
 
-/** One cell of Motor ao vivo: the name, the value and unit, and what it means in plain words. */
-internal data class LiveCell(val title: String, val value: String, val unit: String, val state: String, val tone: Color = DashColors.Muted)
+/**
+ * One cell of Motor ao vivo: the name, the value and unit, what it means in plain words, and
+ * what its chart draws.
+ */
+internal data class LiveCell(
+    val title: String,
+    val value: String,
+    val unit: String,
+    val state: String,
+    val tone: Color = DashColors.Muted,
+    val series: LiveSeries = LiveSeries(emptyList()),
+)
 
-/** Diagnóstico 3. [cells] is empty when the adapter is not live. */
-internal data class LiveUi(val live: Boolean, val cells: List<LiveCell>, val rate: Double?, val rateEstimated: Boolean)
+/**
+ * Diagnóstico 3. [cells] is empty when the adapter is not live. [history] is the last 20 minutes
+ * of readings ([CarInsightsHost.chartHistory]), drawn relative to [nowMillis].
+ */
+internal data class LiveUi(
+    val live: Boolean,
+    val cells: List<LiveCell>,
+    val rate: Double?,
+    val rateEstimated: Boolean,
+    val history: List<CarInsightsHost.MetricSample> = emptyList(),
+    val nowMillis: Long = 0L,
+)
 
 @Composable
 internal fun LiveTab(env: DashEnv) {
@@ -55,8 +83,12 @@ internal fun LiveTab(env: DashEnv) {
     val supported = obd?.survey?.supported
     val thresholds = env.insights?.settings?.thresholds ?: AlertThresholds()
     val rate = obd?.let { readRate(it.live, it.survey) }
+    val history = env.insights?.chartHistory.orEmpty()
     LiveContent(
-        LiveUi(live, if (live) liveCells(values, supported, thresholds) else emptyList(), rate?.first, rate?.second == true),
+        LiveUi(
+            live, if (live) liveCells(values, supported, thresholds) else emptyList(), rate?.first, rate?.second == true,
+            history, history.lastOrNull()?.atMillis ?: System.currentTimeMillis(),
+        ),
         onAdapter = { env.nav.open(DashRoute.Settings(SettingsSection.ADAPTER)) },
     )
 }
@@ -90,6 +122,11 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                         v != null && v >= t.coolantWarnC -> DashColors.Warn
                         else -> DashColors.Muted
                     },
+                    LiveSeries(
+                        listOf(0x05),
+                        references = listOf(t.coolantWarnC.toFloat(), t.coolantCriticalC.toFloat()),
+                        referenceTones = listOf(DashColors.Warn, DashColors.Critical),
+                    ),
                 ),
             )
         }
@@ -104,6 +141,7 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                         rpm >= 4_500 -> tr("dash.diagnostics.live.state.high")
                         else -> tr("dash.diagnostics.live.state.normal")
                     },
+                    series = LiveSeries(listOf(0x0C), floor = 0f),
                 ),
             )
         }
@@ -118,7 +156,7 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                 volts < t.restingLowVolts -> tr("dash.diagnostics.live.state.weak_battery") to DashColors.Warn
                 else -> tr("dash.diagnostics.live.state.battery_ok") to DashColors.Muted
             }
-            add(LiveCell(tr("dash.diagnostics.live.voltage"), CarFormat.number(volts, 1), "V", state, tone))
+            add(LiveCell(tr("dash.diagnostics.live.voltage"), CarFormat.number(volts, 1), "V", state, tone, LiveSeries(listOf(ObdPids.BATTERY_VOLTAGE), decimals = 1)))
         }
         if (has(0x04)) {
             val v = values[0x04]
@@ -132,10 +170,11 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                         v < 70 -> tr("dash.diagnostics.live.state.medium")
                         else -> tr("dash.diagnostics.live.state.heavy")
                     },
+                    series = LiveSeries(listOf(0x04), floor = 0f, ceiling = 100f),
                 ),
             )
         }
-        if (has(0x0B)) add(LiveCell(tr("dash.diagnostics.live.map"), values[0x0B]?.let { CarFormat.number(it, 0) } ?: waiting, "kPa", "MAP"))
+        if (has(0x0B)) add(LiveCell(tr("dash.diagnostics.live.map"), values[0x0B]?.let { CarFormat.number(it, 0) } ?: waiting, "kPa", "MAP", series = LiveSeries(listOf(0x0B))))
         if (has(0x0F)) {
             val v = values[0x0F]
             add(
@@ -146,6 +185,7 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                         v >= 40 -> tr("dash.diagnostics.live.state.bay_heat")
                         else -> tr("dash.diagnostics.live.state.normal")
                     },
+                    series = LiveSeries(listOf(0x0F)),
                 ),
             )
         }
@@ -164,10 +204,18 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                         else -> tr("dash.diagnostics.live.state.normal")
                     },
                     if (abs(sum) > TRIM_LIMIT) DashColors.Warn else DashColors.Muted,
+                    LiveSeries(listOfNotNull(0x06.takeIf { has(it) }, 0x07.takeIf { has(it) }), references = listOf(0f)),
                 ),
             )
         }
-        if (has(0x0E)) add(LiveCell(tr("dash.diagnostics.live.advance"), values[0x0E]?.let { CarFormat.number(it, 0) } ?: waiting, "°", tr("dash.diagnostics.live.state.curiosity")))
+        if (has(0x0E)) {
+            add(
+                LiveCell(
+                    tr("dash.diagnostics.live.advance"), values[0x0E]?.let { CarFormat.number(it, 0) } ?: waiting, "°",
+                    tr("dash.diagnostics.live.state.curiosity"), series = LiveSeries(listOf(0x0E)),
+                ),
+            )
+        }
         if (has(0x11)) {
             val v = values[0x11]
             add(
@@ -179,6 +227,7 @@ internal fun liveCells(values: Map<Int, Double>, supported: Set<Int>?, t: AlertT
                         v > 80 -> tr("dash.diagnostics.live.state.wide_open")
                         else -> tr("dash.diagnostics.live.state.partial")
                     },
+                    series = LiveSeries(listOf(0x11), floor = 0f, ceiling = 100f),
                 ),
             )
         }
@@ -197,9 +246,16 @@ private fun signed(value: Double): String {
     }
 }
 
+/**
+ * The status line, then either the grid of cells (each with the last 5 minutes as a thin line)
+ * or, after a tap on a cell, that cell's chart ([LiveDetail]). [initialSelection] is the opened
+ * cell's title, for previews.
+ */
 @Composable
-internal fun LiveContent(ui: LiveUi, onAdapter: () -> Unit) {
+internal fun LiveContent(ui: LiveUi, onAdapter: () -> Unit, initialSelection: String? = null) {
     val m = LocalDashMetrics.current
+    var selected by rememberSaveable { mutableStateOf(initialSelection) }
+    var window by rememberSaveable { mutableStateOf(LiveWindow.FIVE) }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.offset(m.d(72), m.d(118)).width(m.d(880))) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -224,10 +280,18 @@ internal fun LiveContent(ui: LiveUi, onAdapter: () -> Unit) {
             }
             return@Box
         }
+        val open = ui.cells.firstOrNull { it.title == selected }
+        if (open != null) {
+            LiveDetail(
+                open, ui.history, ui.nowMillis, window, onWindow = { window = it }, onBack = { selected = null },
+                Modifier.offset(m.d(72), m.d(176)).width(m.d(880)),
+            )
+            return@Box
+        }
         Column(Modifier.offset(m.d(72), m.d(186)).width(m.d(880)), verticalArrangement = Arrangement.spacedBy(m.d(12))) {
             for (row in ui.cells.chunked(3)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(m.d(14))) {
-                    for (cell in row) CellCard(cell)
+                    for (cell in row) CellCard(cell, ui) { selected = cell.title }
                 }
             }
         }
@@ -244,11 +308,17 @@ private fun statusLine(ui: LiveUi): String {
         (period?.let { " · " + tr("dash.diagnostics.live.status.period", "period" to CarFormat.number(it, 1)) } ?: "")
 }
 
+/** A cell: name, value, state, and its last 5 minutes underneath. A tap opens its chart. */
 @Composable
-private fun CellCard(cell: LiveCell) {
+private fun CellCard(cell: LiveCell, ui: LiveUi, onOpen: () -> Unit) {
     val m = LocalDashMetrics.current
-    DashCard(Modifier.size(m.d(284), m.d(96)), padding = 0) {
-        Column(Modifier.padding(horizontal = m.d(18), vertical = m.d(12))) {
+    DashCard(
+        Modifier
+            .size(m.d(284), m.d(CELL_HEIGHT))
+            .clickable(role = Role.Button, onClick = onOpen),
+        padding = 0,
+    ) {
+        Column(Modifier.padding(start = m.d(18), end = m.d(18), top = m.d(12))) {
             Caps(cell.title, size = 14f, tracking = 0.1f)
             Row(Modifier.fillMaxWidth().padding(top = m.d(4)), verticalAlignment = Alignment.Bottom) {
                 BasicText(cell.value, style = DashText.serif(38f, line = 1.1f), maxLines = 1, modifier = Modifier.alignByBaseline())
@@ -260,6 +330,9 @@ private fun CellCard(cell: LiveCell) {
                     modifier = Modifier.alignByBaseline().padding(start = m.d(8)),
                 )
             }
+            LiveSparkline(cell.series, ui.history, ui.nowMillis, Modifier.fillMaxWidth().padding(top = m.d(8)).height(m.d(22)))
         }
     }
 }
+
+private const val CELL_HEIGHT = 118

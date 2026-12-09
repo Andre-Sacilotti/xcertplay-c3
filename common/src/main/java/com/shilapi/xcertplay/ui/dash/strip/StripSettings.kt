@@ -23,6 +23,7 @@ object StripSettings {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_SIDE = "side"
     private const val KEY_MODE = "mode"
+    private const val KEY_HIDDEN = "hidden"
 
     private var prefs: SharedPreferences? = null
 
@@ -33,6 +34,13 @@ object StripSettings {
     var mode by mutableStateOf(StripMode.ESSENTIAL)
         private set
 
+    /**
+     * Swiped away (toward the screen edge): CarPlay shows full screen, but the strip's area stays
+     * declared, so a swipe in from that edge brings it back without reconnecting. Persisted.
+     */
+    var hidden by mutableStateOf(false)
+        private set
+
     /** Loads the saved values; the host calls it in onCreate. Safe to call again. */
     fun load(context: Context) {
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -40,14 +48,25 @@ object StripSettings {
         enabled = p.getBoolean(KEY_ENABLED, true)
         side = p.getString(KEY_SIDE, null)?.let { name -> StripSide.entries.firstOrNull { it.name == name } } ?: StripSide.LEFT
         mode = p.getString(KEY_MODE, null)?.let { name -> StripMode.entries.firstOrNull { it.name == name } } ?: StripMode.ESSENTIAL
+        hidden = p.getBoolean(KEY_HIDDEN, false)
     }
 
-    /** The side the next CarPlay connection declares, or null when the strip is off. */
-    val wantedSide: StripSide? get() = if (enabled) side else null
+    /** The side the next CarPlay connection declares an area for, or null when the strip is off. */
+    val declaredSide: StripSide? get() = if (enabled) side else null
 
+    /** The side the strip shows on now, or null when it is off or [hidden]. */
+    val wantedSide: StripSide? get() = if (enabled && !hidden) side else null
+
+    /** Turning the strip on also brings it back from [hidden]. */
     fun changeEnabled(on: Boolean) {
         enabled = on
-        prefs?.edit()?.putBoolean(KEY_ENABLED, on)?.apply()
+        if (on) hidden = false
+        prefs?.edit()?.putBoolean(KEY_ENABLED, on)?.putBoolean(KEY_HIDDEN, hidden)?.apply()
+    }
+
+    fun changeHidden(value: Boolean) {
+        hidden = value
+        prefs?.edit()?.putBoolean(KEY_HIDDEN, value)?.apply()
     }
 
     fun changeSide(value: StripSide) {

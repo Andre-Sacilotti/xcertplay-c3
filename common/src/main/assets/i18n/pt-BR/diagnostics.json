@@ -118,5 +118,15 @@
   "dash.diagnostics.live.state.curiosity": "curiosidade",
   "dash.diagnostics.live.state.closed": "fechada",
   "dash.diagnostics.live.state.partial": "parcial",
-  "dash.diagnostics.live.state.wide_open": "toda aberta"
+  "dash.diagnostics.live.state.wide_open": "toda aberta",
+  "dash.diagnostics.live.window.1": "1 min",
+  "dash.diagnostics.live.window.5": "5 min",
+  "dash.diagnostics.live.window.20": "20 min",
+  "dash.diagnostics.live.all": "Todos os dados",
+  "dash.diagnostics.live.stats": "mín {min} · máx {max} · média {avg}",
+  "dash.diagnostics.live.legend.short": "curta",
+  "dash.diagnostics.live.legend.long": "longa",
+  "dash.diagnostics.live.chart.empty": "Ainda sem leituras neste período.",
+  "dash.diagnostics.live.axis.ago": "há {span}",
+  "dash.diagnostics.live.axis.now": "agora"
 }

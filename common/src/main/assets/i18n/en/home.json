@@ -111,5 +111,6 @@
   "dash.home.place.school": "School",
   "dash.home.place.gym": "Gym",
   "dash.home.place.other": "Other names: on the web page, from the iPhone.",
-  "dash.home.place.cancel": "Cancel"
+  "dash.home.place.cancel": "Cancel",
+  "dash.home.carplay": "CarPlay"
 }

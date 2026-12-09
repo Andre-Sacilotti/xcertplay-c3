@@ -116,5 +116,6 @@
   "dash.strip.settings.side": "Strip side",
   "dash.strip.settings.side.left": "Left",
   "dash.strip.settings.side.right": "Right",
-  "dash.strip.settings.applies": "Takes effect at the next iPhone connection."
+  "dash.strip.settings.applies": "Takes effect at the next iPhone connection.",
+  "dash.strip.hidden.hint": "Strip hidden · swipe in from the edge to bring it back"
 }

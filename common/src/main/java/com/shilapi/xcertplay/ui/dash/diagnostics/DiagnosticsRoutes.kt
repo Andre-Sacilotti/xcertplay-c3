@@ -107,7 +107,7 @@ internal fun DiagnosticsFrame(
 /** Every Diagnóstico screen and state with sample data, as `--es dash_preview <name>`. */
 object DiagnosticsPreviews : DashPreviewGroup {
     override val names: List<String> = listOf(
-        "diag.codes", "diag.codes.pending", "diag.codes.ecuid", "diag.codes.ecuid.silent", "diag.codes.empty", "diag.codes.unread", "diag.clear", "diag.clear.blocked", "diag.live", "diag.live.off",
+        "diag.codes", "diag.codes.pending", "diag.codes.ecuid", "diag.codes.ecuid.silent", "diag.codes.empty", "diag.codes.unread", "diag.clear", "diag.clear.blocked", "diag.live", "diag.live.chart", "diag.live.trims", "diag.live.off",
     )
 
     @Composable
@@ -126,6 +126,8 @@ object DiagnosticsPreviews : DashPreviewGroup {
                         "diag.codes.empty" -> CodesContent(DiagnosticsSamples.empty, CodesCallbacks(), DiagnosticsSamples.ecu)
                         "diag.codes.unread" -> CodesContent(DiagnosticsSamples.unread, CodesCallbacks(), DiagnosticsSamples.ecuUnread)
                         "diag.live" -> LiveContent(DiagnosticsSamples.live, onAdapter = {})
+                        "diag.live.chart" -> LiveContent(DiagnosticsSamples.live, onAdapter = {}, initialSelection = tr("dash.diagnostics.live.coolant"))
+                        "diag.live.trims" -> LiveContent(DiagnosticsSamples.live, onAdapter = {}, initialSelection = tr("dash.diagnostics.live.trims"))
                         else -> LiveContent(DiagnosticsSamples.liveOff, onAdapter = {})
                     }
                 }

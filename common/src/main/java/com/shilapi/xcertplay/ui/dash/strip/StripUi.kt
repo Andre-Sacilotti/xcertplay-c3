@@ -198,15 +198,22 @@ private fun ModeHeader(mode: StripMode, handlers: StripHandlers) {
     }
 }
 
-/** Tap → [StripHandlers.onCycleMode]; held for [TITLE_HOLD_MILLIS] → [StripHandlers.onHoldTitle]. */
+/**
+ * Tap → [StripHandlers.onCycleMode]; held for [TITLE_HOLD_MILLIS] → [StripHandlers.onHoldTitle].
+ * A press cancelled before then (the strip's swipe consumed it, or the finger left) does neither.
+ */
 private fun Modifier.titleGestures(handlers: StripHandlers): Modifier = composed {
     val current = rememberUpdatedState(handlers)
     pointerInput(Unit) {
         awaitEachGesture {
             awaitFirstDown()
-            val up = withTimeoutOrNull(TITLE_HOLD_MILLIS) { waitForUpOrCancellation() }
+            var cancelled = false
+            val up = withTimeoutOrNull(TITLE_HOLD_MILLIS) {
+                waitForUpOrCancellation().also { if (it == null) cancelled = true }
+            }
             when {
                 up != null -> current.value.onCycleMode()
+                cancelled -> Unit
                 else -> {
                     current.value.onHoldTitle()
                     waitForUpOrCancellation()

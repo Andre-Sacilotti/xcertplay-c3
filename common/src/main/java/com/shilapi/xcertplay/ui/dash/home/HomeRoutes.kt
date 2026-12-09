@@ -53,6 +53,12 @@ interface HomeActions {
      * "Completar abastecimento"; shown while [com.shilapi.xcertplay.ui.dash.refuel.RefuelActions.pendingDraft].
      */
     fun refuelDraftLine(): String? = null
+
+    /**
+     * Início is open over a running CarPlay (swiped out of the strip): it shows a "CarPlay" pill
+     * back to the phone's screen, which works while moving too.
+     */
+    fun overCarPlay(): Boolean = false
 }
 
 /** What Início 2 says about the GPS; the host fills it from its location listener. */
@@ -114,7 +120,7 @@ object HomeRoutes {
 
 object HomePreviews : DashPreviewGroup {
     override val names: List<String> = listOf(
-        "home.obd", "home.gps", "home.empty", "home.gps.empty",
+        "home.obd", "home.carplay", "home.gps", "home.empty", "home.gps.empty",
         "summary", "summary.old", "summary.naming", "summary.empty",
     )
 
@@ -122,6 +128,17 @@ object HomePreviews : DashPreviewGroup {
     override fun Content(name: String, env: DashEnv) {
         when (name) {
             "home.obd" -> HomeScreen(HomeSamples.obd(env.home.connectionLine()), env)
+            // Opened from the strip over a running CarPlay: the "CarPlay" pill back to the phone.
+            "home.carplay" -> {
+                val over = DashEnv(
+                    env.nav, env.insights, env.obd, env.stick, env.tracks,
+                    home = object : HomeActions by env.home {
+                        override fun overCarPlay(): Boolean = true
+                    },
+                    env.alerts, env.refuel, env.settings, env.diagnostics, env.strip,
+                )
+                HomeScreen(HomeSamples.obd(env.home.connectionLine()), over)
+            }
             "home.gps" -> HomeScreen(HomeSamples.gps(env.home.connectionLine()), env)
             "home.empty" -> HomeScreen(HomeSamples.obdEmpty(env.home.connectionLine()), env)
             "home.gps.empty" -> HomeScreen(HomeSamples.gpsEmpty(env.home.connectionLine()), env)

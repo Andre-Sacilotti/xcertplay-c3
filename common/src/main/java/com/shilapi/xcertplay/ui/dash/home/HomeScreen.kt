@@ -80,6 +80,7 @@ internal fun HomeScreen(model: HomeModel, env: DashEnv) {
             Modifier.align(Alignment.TopEnd).padding(top = m.d(24), end = m.d(24)),
             horizontalArrangement = Arrangement.spacedBy(m.d(12)),
         ) {
+            if (env.home.overCarPlay()) NavPill(tr("dash.home.carplay"), DashIcons.back, { nav.closeAll() })
             NavPill(tr("dash.home.history"), HomeIcons.history, { open(DashRoute.History(HistoryTab.TRIPS)) }, parked)
             NavPill(tr("dash.home.diagnostics"), HomeIcons.wrench, { open(DashRoute.Diagnostics(DiagnosticsTab.CODES)) }, parked)
             RoundIconButton(

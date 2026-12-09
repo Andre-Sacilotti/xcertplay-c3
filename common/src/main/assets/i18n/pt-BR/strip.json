@@ -116,5 +116,6 @@
   "dash.strip.settings.side": "Lado da faixa",
   "dash.strip.settings.side.left": "Esquerda",
   "dash.strip.settings.side.right": "Direita",
-  "dash.strip.settings.applies": "Vale na próxima conexão do iPhone."
+  "dash.strip.settings.applies": "Vale na próxima conexão do iPhone.",
+  "dash.strip.hidden.hint": "Faixa escondida · arraste da borda para trazê-la de volta"
 }
