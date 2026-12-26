@@ -22,6 +22,22 @@ The CarPlay stack itself (AirPlay, iAP2, USB networking, MFi authentication) is 
 
 The app follows the system language. The head unit runs in Portuguese; English strings are included.
 
+### Car screens (OBD)
+
+| Início | Live engine data |
+|:---:|:---:|
+| ![Início with the clock, the estimated range, a pending reminder and the last trip with its trace, distance, consumption and cost](docs/screenshots/dash-home.png) | ![Diagnóstico, Motor ao vivo: nine cards with engine temperature, rpm, voltage, load, manifold pressure, intake air, fuel trims, ignition advance and throttle, each with a 5-minute sparkline](docs/screenshots/dash-live.png) |
+| **One reading over time** | **Trouble codes** |
+| ![Live chart of the short and long fuel trims over the last 5 minutes, with 1, 5 and 20 minute buttons and the minimum, maximum and average](docs/screenshots/dash-live-chart.png) | ![Codes screen with P0302 confirmed and P0171 pending, likely causes for the C3 1.4, the freeze frame, the ECU self-tests and a Para o mecânico button](docs/screenshots/dash-codes.png) |
+| **Strip beside CarPlay** | **Overheating alert** |
+| ![The Essencial strip on the driver's side: engine normal at 90 °C, battery 14.1 V charging, range about 230 km, Siri and Marcar buttons, next to the CarPlay area](docs/screenshots/dash-strip.png) | ![Atenção card over CarPlay: the engine is heating up, 111 °C with its trend, advice to turn the A/C off and to stop above 115 °C](docs/screenshots/dash-alert.png) |
+| **Consumption history** | **Ethanol or gasoline?** |
+| ![Histórico, Consumo: km/L per full tank, gasoline against ethanol, month by month, with ethanol worth it up to R$ 4.44](docs/screenshots/dash-history.png) | ![At a fuel station: ethanol pays off up to R$ 4.44 with gasoline at R$ 6.29, from this car's own measured consumption](docs/screenshots/dash-refuel.png) |
+
+Sample data from a debug build on the Android 8.1 emulator. The gray **CARPLAY** box stands for the iPhone's video.
+
+### Connection screen
+
 | Waiting for the iPhone | Connecting |
 |:---:|:---:|
 | ![Waiting screen with greeting, clock and a hint to plug in the iPhone](docs/screenshots/waiting.png) | ![Connecting screen showing step 4 of 5 and the list of stages](docs/screenshots/connecting.png) |
@@ -127,6 +143,13 @@ Debug builds can also force each connection-screen state for screenshots:
 
 ```sh
 adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es ambient_preview waiting   # connecting | failed | paused | connected | off
+```
+
+and each car screen with sample data, or the app against a simulated C3 engine computer:
+
+```sh
+adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es dash_preview diag.live    # `list` logs every name
+adb shell am start -n com.shilapi.xcertplay/.CarPlayHostActivity --es obd_adapter sim:C3_KWP
 ```
 
 ## Roadmap
